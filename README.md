@@ -6,8 +6,8 @@ Both **TUI** and **SketchyBar** modes can run **simultaneously** in both Spotify
 
 ## Features
 
-- **Terminal TUI** (`spoticow`): synced lyrics sung by a Unicode block-graphics cow mascot (`moomoo~`), block-graph equalizer, playback controls, and plain-lyrics fallback — works in any terminal without Kitty graphics.
-- **SketchyBar daemon** (`spoticow --sketchybar`): streams the active lyric line to your macOS menu bar, with `SIGUSR1` toggle between lyrics and `Title · Artist`.
+- **Terminal TUI** (`spoticow`): compact-terminal-friendly synced lyrics sung by an animated **classic cowsay** or **chibi cow** mascot (`moomoo~`), an always-on full-width block-graph equalizer, playback controls, and plain-lyrics fallback — works in any terminal without Kitty graphics.
+- **SketchyBar daemon** (`spoticow --sketchybar`): streams the active lyric line to your macOS menu bar, with `SIGUSR1` click toggle between **Lyrics** (static, zero animation overhead) and **`Title · Artist` + animated equalizer** (`▂▆▃▅`).
 - **Simultaneous TUI + SketchyBar**: the browser native-messaging relay multiplexes multiple local clients over `~/.spoticow/player.sock`.
 - **User-configurable background service**: enable/disable the macOS LaunchAgent via CLI (`spoticow service enable|disable|status`) or `nix-darwin` (`services.spoticow.enable`).
 - **Online lyrics via LRCLIB**: automatic lookup with local caching in `~/Library/Caches/spoticow`.
@@ -36,15 +36,35 @@ Open Spotify Desktop and play a track. Grant Automation permission if macOS prom
 
 ### Spotify Web
 
-Register a stable executable once:
+Run the one-command setup (auto-detects installed Chromium browsers, registers the Native Messaging host using a stable path on Nix, extracts the extension to `~/.spoticow/extension`, and reveals it in Finder):
 
 ```sh
-spoticow --install-host chrome   # chrome, brave, arc, edge, chromium
+spoticow setup
+# or target a specific browser:
+spoticow setup chrome   # chrome, brave, arc, edge, chromium
 ```
 
-In your browser, open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the [extension/](extension/) folder. Open `open.spotify.com` and click the **Spoticow** extension icon once. Re-register if the executable moves.
+Then in your browser:
+1. Open `chrome://extensions` (or your browser's Extensions page) and enable **Developer mode**.
+2. Drag and drop the revealed `extension` folder into the page (or click **Load unpacked**).
+3. Open `open.spotify.com` and click the **Spoticow** extension icon once.
 
 While the tab stays open, you can run `spoticow` (TUI) and `spoticow --sketchybar` at the same time.
+
+## SketchyBar setup (macOS)
+
+Add the `spoticow` item to your `sketchybarrc` (using a monospace Nerd Font so the equalizer stays aligned):
+
+```sh
+sketchybar --add item spoticow right \
+  --set spoticow \
+    drawing=off \
+    icon="󰎈" \
+    label.max_chars=80 \
+    click_script="/usr/bin/pkill -USR1 -f '[s]poticow --sketchybar'"
+```
+
+Clicking the item toggles between **Lyrics** and **`Title · Artist` + animated equalizer**.
 
 ## Background service (macOS)
 
@@ -96,12 +116,10 @@ services.spoticow = {
 ```sh
 nix develop        # Go toolchain (go, gopls, gotools)
 go vet ./...
-go test ./...
+go test -race ./...
 nix fmt
 nix build --no-link
 ```
-
-See [docs/nix-packaging.md](docs/nix-packaging.md) for notes on how the Nix flake is structured.
 
 ## License
 

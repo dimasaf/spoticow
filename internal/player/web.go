@@ -7,9 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -20,28 +25,54 @@ const hostName = "local.spoticow"
 
 var ErrWeb = errors.New("Open open.spotify.com, then click the Spoticow extension. Not installed? Run spoticow --help.")
 
-func InstallHost(browser string) error {
-	profile, ok := map[string]string{
-		"chrome":   "Google/Chrome",
-		"brave":    "BraveSoftware/Brave-Browser",
-		"edge":     "Microsoft Edge",
-		"arc":      "Arc/User Data",
-		"chromium": "Chromium",
-	}[browser]
-	if !ok {
-		return errors.New("Choose one of: chrome, brave, edge, arc, or chromium.")
+var browserProfiles = map[string]string{
+	"chrome":   "Google/Chrome",
+	"brave":    "BraveSoftware/Brave-Browser",
+	"edge":     "Microsoft Edge",
+	"arc":      "Arc/User Data",
+	"chromium": "Chromium",
+}
+
+func resolveHostPath(exe string, lookPath func(string) (string, error), stat func(string) (os.FileInfo, error)) string {
+	if !strings.HasPrefix(exe, "/nix/store/") {
+		return exe
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
+	if p, err := lookPath("spoticow"); err == nil && p != "" && !strings.HasPrefix(p, "/nix/store/") {
+		return p
 	}
+	candidates := []string{
+		"/run/current-system/sw/bin/spoticow",
+	}
+	if user := os.Getenv("USER"); user != "" {
+		candidates = append(candidates, filepath.Join("/etc/profiles/per-user", user, "bin/spoticow"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".nix-profile/bin/spoticow"))
+	}
+	for _, c := range candidates {
+		if _, err := stat(c); err == nil {
+			return c
+		}
+	}
+	return exe
+}
+
+func hostExecutable() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return "", err
+	}
+	return resolveHostPath(exe, exec.LookPath, os.Stat), nil
+}
+
+func installHostAt(home, browser, exe string) (string, error) {
+	profile, ok := browserProfiles[browser]
+	if !ok {
+		return "", errors.New("Choose one of: chrome, brave, edge, arc, or chromium.")
 	}
 	dir := filepath.Join(home, "Library/Application Support", profile, "NativeMessagingHosts")
-	if err = os.MkdirAll(dir, 0700); err != nil {
-		return err
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
 	}
 	file := filepath.Join(dir, hostName+".json")
 	data, err := json.Marshal(map[string]any{
@@ -52,13 +83,107 @@ func InstallHost(browser string) error {
 		"allowed_origins": []string{ExtensionOrigin},
 	})
 	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		return "", err
+	}
+	return file, nil
+}
+
+func InstallHost(browser string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
 		return err
 	}
-	if err = os.WriteFile(file, data, 0600); err != nil {
+	exe, err := hostExecutable()
+	if err != nil {
+		return err
+	}
+	file, err := installHostAt(home, browser, exe)
+	if err != nil {
 		return err
 	}
 	fmt.Println("Registered Spoticow host:", file)
+	fmt.Println("Binary path:", exe)
 	fmt.Println("Load the extension folder via Load unpacked, then click Spoticow once on an open.spotify.com tab.")
+	return nil
+}
+
+func extractExtension(extFS fs.FS, destDir string) error {
+	if err := os.MkdirAll(destDir, 0700); err != nil {
+		return err
+	}
+	for _, name := range []string{"manifest.json", "worker.js"} {
+		data, err := fs.ReadFile(extFS, name)
+		if err != nil {
+			return fmt.Errorf("failed to read embedded %s: %w", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(destDir, name), data, 0644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func detectBrowsers(home string) []string {
+	var found []string
+	for name, profile := range browserProfiles {
+		dir := filepath.Join(home, "Library/Application Support", profile)
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			found = append(found, name)
+		}
+	}
+	sort.Strings(found)
+	return found
+}
+
+// Setup extracts the embedded browser extension to ~/.spoticow/extension and
+// registers the Native Messaging host for the specified browser (or all
+// detected Chromium browsers when browser is empty).
+func Setup(extFS fs.FS, browser string, openFinder bool) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	exe, err := hostExecutable()
+	if err != nil {
+		return err
+	}
+
+	extDir := filepath.Join(home, ".spoticow", "extension")
+	if err := extractExtension(extFS, extDir); err != nil {
+		return err
+	}
+
+	var targets []string
+	if browser != "" {
+		targets = []string{browser}
+	} else {
+		targets = detectBrowsers(home)
+	}
+	if len(targets) == 0 {
+		return fmt.Errorf("Extension extracted to %s, but no supported Chromium browser was detected. Run: spoticow setup <chrome|brave|arc|edge|chromium>", extDir)
+	}
+
+	for _, b := range targets {
+		if _, err := installHostAt(home, b, exe); err != nil {
+			return err
+		}
+	}
+
+	fmt.Println("Extension extracted to:", extDir)
+	fmt.Println("Registered Native Messaging host for:", strings.Join(targets, ", "))
+	fmt.Println("Binary path:", exe)
+	fmt.Println()
+	fmt.Println("Next steps:")
+	fmt.Println("  1. Open chrome://extensions (or your browser's Extensions page) and enable Developer mode.")
+	fmt.Println("  2. Drag and drop the 'extension' folder into the page (or click Load unpacked).")
+	fmt.Println("  3. Open open.spotify.com and click the Spoticow extension icon once.")
+
+	if openFinder && runtime.GOOS == "darwin" {
+		_ = exec.Command("/usr/bin/open", "-R", extDir).Run()
+	}
 	return nil
 }
 

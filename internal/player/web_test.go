@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"spoticow/internal/testutil"
@@ -34,6 +35,67 @@ func TestChromeRegistration(t *testing.T) {
 	exe, _ := os.Executable()
 	if json.Unmarshal(b, &host) != nil || host.Path != exe || len(host.Origins) != 1 || host.Origins[0] != ExtensionOrigin {
 		t.Fatal("wrong binary or caller access", host)
+	}
+}
+
+func TestResolveHostPath(t *testing.T) {
+	noStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	noLook := func(string) (string, error) { return "", errors.New("not found") }
+
+	if got := resolveHostPath("/usr/local/bin/spoticow", noLook, noStat); got != "/usr/local/bin/spoticow" {
+		t.Fatalf("non-nix path changed: %q", got)
+	}
+
+	nixExe := "/nix/store/abc123-spoticow-0.1.0/bin/spoticow"
+	lookStable := func(string) (string, error) { return "/run/current-system/sw/bin/spoticow", nil }
+	if got := resolveHostPath(nixExe, lookStable, noStat); got != "/run/current-system/sw/bin/spoticow" {
+		t.Fatalf("expected stable LookPath symlink, got %q", got)
+	}
+
+	lookNix := func(string) (string, error) { return nixExe, nil }
+	statSystem := func(p string) (os.FileInfo, error) {
+		if p == "/run/current-system/sw/bin/spoticow" {
+			return nil, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	if got := resolveHostPath(nixExe, lookNix, statSystem); got != "/run/current-system/sw/bin/spoticow" {
+		t.Fatalf("expected fallback system symlink, got %q", got)
+	}
+}
+
+func TestSetupAutoDetectAndExtract(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Simulate Chrome and Arc installed.
+	for _, rel := range []string{"Library/Application Support/Google/Chrome", "Library/Application Support/Arc/User Data"} {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	extFS := fstest.MapFS{
+		"manifest.json": {Data: []byte(`{"name":"Spoticow"}`)},
+		"worker.js":     {Data: []byte(`console.log("ok")`)},
+	}
+
+	if err := Setup(extFS, "", false); err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+
+	for _, name := range []string{"manifest.json", "worker.js"} {
+		if _, err := os.Stat(filepath.Join(home, ".spoticow/extension", name)); err != nil {
+			t.Fatalf("missing extracted %s: %v", name, err)
+		}
+	}
+	for _, hostFile := range []string{
+		"Library/Application Support/Google/Chrome/NativeMessagingHosts/local.spoticow.json",
+		"Library/Application Support/Arc/User Data/NativeMessagingHosts/local.spoticow.json",
+	} {
+		if _, err := os.Stat(filepath.Join(home, hostFile)); err != nil {
+			t.Fatalf("missing host manifest %s: %v", hostFile, err)
+		}
 	}
 }
 

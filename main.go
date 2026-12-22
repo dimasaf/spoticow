@@ -1,8 +1,10 @@
 package main
 
 import (
+	"embed"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 
 	"github.com/charmbracelet/x/term"
@@ -12,6 +14,9 @@ import (
 	"spoticow/internal/sketchybar"
 	"spoticow/internal/tui"
 )
+
+//go:embed extension/manifest.json extension/worker.js
+var embeddedExtension embed.FS
 
 func main() {
 	player.WithEvents(runMain)
@@ -23,6 +28,11 @@ func runMain() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		return
+	}
+
+	if len(os.Args) >= 2 && os.Args[1] == "setup" {
+		runSetup(os.Args[2:])
 		return
 	}
 
@@ -39,7 +49,7 @@ func runMain() {
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), `Spoticow · Spotify Web & Desktop lyrics for terminal and SketchyBar
 
-  spoticow --install-host chrome    Register this binary once (chrome, brave, arc, edge, chromium)
+  spoticow setup [browser]          Extract extension & register Native Messaging host automatically
   spoticow                          Open terminal TUI (Spotify Web + synced lyrics from LRCLIB)
   spoticow --desktop                Use the Spotify Desktop app
   spoticow --sketchybar             Run the SketchyBar lyrics daemon
@@ -47,9 +57,9 @@ func runMain() {
   spoticow service disable          Stop and remove the macOS background LaunchAgent
   spoticow service status           Show background LaunchAgent status
 
-Web: open chrome://extensions -> Developer mode -> Load unpacked -> select the extension folder.
-Open open.spotify.com and click the Spoticow extension once. TUI and --sketchybar can run
-simultaneously while the tab stays open. Re-register if the binary moves.
+Web: run "spoticow setup" once, drag the revealed extension folder into chrome://extensions
+(Developer mode), then click Spoticow on an open.spotify.com tab. TUI and --sketchybar can
+run simultaneously while the tab stays open.
 
 By default, Spoticow sends track title, artist, and duration to lrclib.net when lyrics are
 not cached in ~/Library/Caches/spoticow. Press ↑/↓ to scroll plain lyrics, r to refresh.
@@ -82,6 +92,26 @@ Space  play/pause    ←/→  ±5s    p/n  previous/next
 		os.Exit(1)
 	}
 	if err := tui.Run(*desktop); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func runSetup(args []string) {
+	if len(args) > 1 {
+		fmt.Fprintln(os.Stderr, "Usage: spoticow setup [chrome|brave|arc|edge|chromium]")
+		os.Exit(2)
+	}
+	var browser string
+	if len(args) == 1 {
+		browser = args[0]
+	}
+	sub, err := fs.Sub(embeddedExtension, "extension")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := player.Setup(sub, browser, true); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
