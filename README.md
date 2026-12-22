@@ -4,13 +4,16 @@ Spoticow displays Spotify playback and synced lyrics from [LRCLIB](https://lrcli
 
 Both **TUI** and **SketchyBar** modes can run **simultaneously** in both Spotify Web and Spotify Desktop modes.
 
+![Spoticow TUI and SketchyBar preview](preview.png)
+
 ## Features
 
-- **Terminal TUI** (`spoticow`): compact-terminal-friendly synced lyrics sung by an animated **classic cowsay** or **chibi cow** mascot (`moomoo~`), an always-on full-width block-graph equalizer, playback controls, and plain-lyrics fallback — works in any terminal without Kitty graphics.
+- **Terminal TUI** (`spoticow`): compact-terminal-friendly synced lyrics sung by an animated **classic cowsay** or **chibi cow** mascot (`moomoo~`), a bottom block-graph equalizer, playback controls, `NO_COLOR` support, and plain-lyrics fallback — works in any terminal without Kitty graphics.
 - **SketchyBar daemon** (`spoticow --sketchybar`): streams the active lyric line to your macOS menu bar, with `SIGUSR1` click toggle between **Lyrics** (static, zero animation overhead) and **`Title · Artist` + animated equalizer** (`▂▆▃▅`).
-- **Simultaneous TUI + SketchyBar**: the browser native-messaging relay multiplexes multiple local clients over `~/.spoticow/player.sock`.
+- **Simultaneous TUI + SketchyBar**: the browser native-messaging relay multiplexes local clients over private `~/.spoticow/player.sock` (`0600`) with read-only poll coalescing.
+- **Sleep-aware & low idle overhead**: automatically pauses on macOS system sleep, display sleep, and screen lock; reacts to Spotify Desktop notifications and `~/.spoticow` socket events instead of busy-polling.
 - **User-configurable background service**: enable/disable the macOS LaunchAgent via CLI (`spoticow service enable|disable|status`) or `nix-darwin` (`services.spoticow.enable`).
-- **Online lyrics via LRCLIB**: automatic lookup with local caching in `~/Library/Caches/spoticow`.
+- **Online lyrics via LRCLIB**: automatic lookup with bounded local caching in `~/Library/Caches/spoticow` and short-lived negative caching for missing tracks.
 
 ## Quick start
 
@@ -64,19 +67,19 @@ sketchybar --add item spoticow right \
     click_script="/usr/bin/pkill -USR1 -u $(id -u) -f '[s]poticow --sketchybar'"
 ```
 
-Clicking the item toggles between **Lyrics** and **`Title · Artist` + animated equalizer**.
+Clicking the item toggles between **Lyrics** and **`Title · Artist` + animated equalizer**. Pass `--bar-item NAME` for a custom item name (`[A-Za-z0-9._-]+`, not starting with `-`) or `--offset DURATION` (default `-750ms`) to adjust lyric timing.
 
 ## Background service (macOS)
 
 ### Option A: CLI commands
 
 ```sh
-spoticow service enable --offset -800ms
+spoticow service enable
 spoticow service status
 spoticow service disable
 ```
 
-Add `--desktop` to use Spotify Desktop instead of Spotify Web, or `--bar-item NAME` for a custom SketchyBar item name.
+Optional flags for `enable`: `--desktop` (Spotify Desktop instead of Spotify Web), `--bar-item NAME`, and `--offset DURATION` (e.g. `--offset -800ms`; default `-750ms`). On Nix, `service enable` resolves a stable profile path automatically and writes LaunchAgent logs to private `~/Library/Logs/spoticow/`.
 
 ### Option B: `nix-darwin` module
 
@@ -91,9 +94,10 @@ Import `inputs.spoticow.darwinModules.default` and configure:
 ```nix
 services.spoticow = {
   enable = true; # set to false to disable background running
-  offset = "-800ms";
+  offset = "-750ms";
   barItem = "spoticow";
   desktop = false;
+  # logDir = "/Users/you/Library/Logs/spoticow"; # optional private per-user log dir
 };
 ```
 
@@ -108,7 +112,7 @@ services.spoticow = {
 | `a` | Cycle art (cowsay / chibi / off) |
 | `r` | Refresh lyrics (bypass cache) |
 | `↑` / `↓` | Scroll plain (unsynced) lyrics |
-| `?` | Toggle help |
+| `?` / `Esc` | Toggle / close help |
 | `q` | Quit |
 
 ## Development
