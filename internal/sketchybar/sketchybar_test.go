@@ -36,7 +36,7 @@ func TestSyncSample(t *testing.T) {
 		got := syncSample(prev, player.Sample{Playback: polled, At: now})
 		l := lyrics.Result{Lines: []lyrics.Line{{At: 12 * time.Second, Text: "current"}, {At: 14 * time.Second, Text: "too far"}}}
 		for _, at := range []time.Time{now, base.Add(time.Minute)} {
-			state, _ := computeBarState(got.Playback, got.At, at, nil, l, -1, false, 0, 72)
+			state, _ := computeBarState(got.Playback, got.At, at, nil, l, -1, false, 0, 0, 72)
 			if state.label != "current" {
 				t.Fatal(state)
 			}
@@ -72,25 +72,25 @@ func TestComputeBarState(t *testing.T) {
 	}
 
 	t.Run("hides on error or paused", func(t *testing.T) {
-		if got, _ := computeBarState(track, base, base, player.ErrWeb, song, -1, false, 0, 72); got.drawing {
+		if got, _ := computeBarState(track, base, base, player.ErrWeb, song, -1, false, 0, 0, 72); got.drawing {
 			t.Fatalf("expected hidden on error, got %+v", got)
 		}
 		paused := track
 		paused.Playing = false
-		if got, _ := computeBarState(paused, base, base, nil, song, -1, false, 0, 72); got.drawing {
+		if got, _ := computeBarState(paused, base, base, nil, song, -1, false, 0, 0, 72); got.drawing {
 			t.Fatalf("expected hidden when paused, got %+v", got)
 		}
 	})
 
 	t.Run("interpolates position and selects active lyric", func(t *testing.T) {
-		got, idx := computeBarState(track, base, base.Add(3*time.Second), nil, song, -1, false, 0, 72)
+		got, idx := computeBarState(track, base, base.Add(3*time.Second), nil, song, -1, false, 0, 0, 72)
 		if !got.drawing || idx != 1 || got.icon != barMusicIcon || got.label != "Second active line" {
 			t.Fatalf("unexpected state: %+v idx=%d", got, idx)
 		}
 	})
 
 	t.Run("delays lyric with negative offset", func(t *testing.T) {
-		got, idx := computeBarState(track, base, base.Add(2500*time.Millisecond), nil, song, -1, false, -750*time.Millisecond, 72)
+		got, idx := computeBarState(track, base, base.Add(2500*time.Millisecond), nil, song, -1, false, 0, -750*time.Millisecond, 72)
 		if idx != 0 || got.label != "First line" {
 			t.Fatalf("expected delayed line at idx 0, got idx=%d state=%+v", idx, got)
 		}
@@ -99,7 +99,7 @@ func TestComputeBarState(t *testing.T) {
 	t.Run("prevents backward flicker on small clock pullback", func(t *testing.T) {
 		pulledBack := track
 		pulledBack.Position = 11*time.Second + 400*time.Millisecond
-		got, idx := computeBarState(pulledBack, base, base, nil, song, 1, false, 0, 72)
+		got, idx := computeBarState(pulledBack, base, base, nil, song, 1, false, 0, 0, 72)
 		if idx != 1 || got.label != "Second active line" {
 			t.Fatalf("expected line to hold at idx 1, got idx=%d state=%+v", idx, got)
 		}
@@ -108,7 +108,7 @@ func TestComputeBarState(t *testing.T) {
 	t.Run("allows backward jump on real seek", func(t *testing.T) {
 		seeked := track
 		seeked.Position = 7 * time.Second
-		got, idx := computeBarState(seeked, base, base, nil, song, 1, false, 0, 72)
+		got, idx := computeBarState(seeked, base, base, nil, song, 1, false, 0, 0, 72)
 		if idx != 0 || got.label != "First line" {
 			t.Fatalf("expected jump back to idx 0, got idx=%d state=%+v", idx, got)
 		}
@@ -117,23 +117,27 @@ func TestComputeBarState(t *testing.T) {
 	t.Run("stays in lyric mode during instrumental gap", func(t *testing.T) {
 		gap := track
 		gap.Position = 21 * time.Second
-		got, _ := computeBarState(gap, base, base, nil, song, 1, false, 0, 72)
+		got, _ := computeBarState(gap, base, base, nil, song, 1, false, 0, 0, 72)
 		if !got.drawing || got.icon != barMusicIcon || got.label != barGapText {
 			t.Fatalf("expected gap placeholder, got %+v", got)
 		}
 	})
 
 	t.Run("falls back to title and artist when no synced lyrics exist", func(t *testing.T) {
-		got, _ := computeBarState(track, base, base, nil, lyrics.Result{}, -1, false, 0, 72)
+		got, _ := computeBarState(track, base, base, nil, lyrics.Result{}, -1, false, 0, 0, 72)
 		if !got.drawing || got.icon != barTrackIcon || got.label != "Afternoon Rain · Sample Band" {
 			t.Fatalf("expected fallback track label, got %+v", got)
 		}
 	})
 
-	t.Run("switches to title and artist when toggled", func(t *testing.T) {
-		got, _ := computeBarState(track, base, base.Add(3*time.Second), nil, song, 1, true, 0, 72)
-		if !got.drawing || got.icon != barTrackIcon || got.label != "Afternoon Rain · Sample Band" {
-			t.Fatalf("expected toggled track label, got %+v", got)
+	t.Run("switches to equalizer with title and artist when toggled", func(t *testing.T) {
+		got0, _ := computeBarState(track, base, base.Add(3*time.Second), nil, song, 1, true, 0, 0, 72)
+		got1, _ := computeBarState(track, base, base.Add(3*time.Second), nil, song, 1, true, 1, 0, 72)
+		if !got0.drawing || got0.icon != barEqFrames[0] || got0.label != "Afternoon Rain · Sample Band" {
+			t.Fatalf("expected equalizer frame 0 + track label, got %+v", got0)
+		}
+		if got1.icon != barEqFrames[1] || got1.icon == got0.icon {
+			t.Fatalf("expected animated equalizer icon on frame 1, got %+v", got1)
 		}
 	})
 
@@ -141,7 +145,7 @@ func TestComputeBarState(t *testing.T) {
 		longLyrics := lyrics.Result{
 			Lines: []lyrics.Line{{At: 0, Text: strings.Repeat("word ", 20)}},
 		}
-		got, _ := computeBarState(track, base, base, nil, longLyrics, -1, false, 0, 15)
+		got, _ := computeBarState(track, base, base, nil, longLyrics, -1, false, 0, 0, 15)
 		if !got.drawing || !strings.HasSuffix(got.label, "..") {
 			t.Fatalf("expected truncated label with .., got %+v", got)
 		}

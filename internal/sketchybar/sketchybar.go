@@ -23,7 +23,15 @@ const (
 	barTrackIcon      = "󰝚"
 	barGapText        = "⋯"
 	lineBackTolerance = 1500 * time.Millisecond
+	eqTickInterval    = 450 * time.Millisecond
 )
+
+var barEqFrames = [4]string{
+	"▂▆▃▅",
+	"▅▂▇▃",
+	"▃█▄▆",
+	"▆▄▂▇",
+}
 
 type barState struct {
 	drawing bool
@@ -41,7 +49,7 @@ func syncSample(prev, next player.Sample) player.Sample {
 
 const maxExtrapolation = 3 * time.Second
 
-func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l lyrics.Result, prevLineIdx int, showArtist bool, offset time.Duration, maxWidth int) (barState, int) {
+func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l lyrics.Result, prevLineIdx int, showArtist bool, eqFrame int, offset time.Duration, maxWidth int) (barState, int) {
 	if err != nil || !p.Playing || (p.Title == "" && p.ID == "") {
 		return barState{}, -1
 	}
@@ -67,7 +75,11 @@ func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l ly
 			text = barGapText
 		}
 	} else {
-		icon = barTrackIcon
+		if showArtist {
+			icon = barEqFrames[eqFrame%len(barEqFrames)]
+		} else {
+			icon = barTrackIcon
+		}
 		text = trackLabel(p)
 	}
 
@@ -181,6 +193,7 @@ func serveSketchybar(
 		backoff                            time.Duration
 	)
 	lastLine := -1
+	eqFrame := 0
 	polls := make(chan player.Sample, 1)
 	results := make(chan lyrics.Result, 1)
 	writes := make(chan error, 1)
@@ -189,6 +202,9 @@ func serveSketchybar(
 	lineTimer := time.NewTimer(time.Hour)
 	lineTimer.Stop()
 	defer lineTimer.Stop()
+	eqTimer := time.NewTimer(time.Hour)
+	eqTimer.Stop()
+	defer eqTimer.Stop()
 	defer func() {
 		if cancelLyrics != nil {
 			cancelLyrics()
@@ -210,7 +226,7 @@ func serveSketchybar(
 		}
 		generation++
 		gen := generation
-		lines, lastLine, showArtist = nil, -1, false
+		lines, lastLine = nil, -1
 		if lookup == nil || p.Title == "" || p.Artist == "" || p.Duration < time.Second || p.Duration > time.Hour {
 			return
 		}
@@ -240,6 +256,7 @@ func serveSketchybar(
 				sleeping = true
 				poll.Stop()
 				lineTimer.Stop()
+				eqTimer.Stop()
 				if cancelPoll != nil {
 					cancelPoll()
 				}
@@ -305,6 +322,9 @@ func serveSketchybar(
 			}
 		case <-toggles:
 			showArtist = !showArtist
+			eqFrame = 0
+		case <-eqTimer.C:
+			eqFrame = (eqFrame + 1) % len(barEqFrames)
 		case r := <-results:
 			if r.Generation != generation {
 				continue
@@ -333,7 +353,11 @@ func serveSketchybar(
 		}
 		now := time.Now()
 		lineTimer.Stop()
-		desired, lastLine = computeBarState(cur.Playback, cur.At, now, cur.Err, lyrics.Result{Lines: lines}, lastLine, showArtist, offset, defaultBarWidth)
+		eqTimer.Stop()
+		desired, lastLine = computeBarState(cur.Playback, cur.At, now, cur.Err, lyrics.Result{Lines: lines}, lastLine, showArtist, eqFrame, offset, defaultBarWidth)
+		if desired.drawing && showArtist {
+			eqTimer.Reset(eqTickInterval)
+		}
 		if desired.drawing && !showArtist && lastLine+1 < len(lines) {
 			target := lines[lastLine+1].At - offset
 			due := cur.At.Add(target - cur.Position)
