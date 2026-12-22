@@ -107,6 +107,7 @@
             meta = with pkgs.lib; {
               description = "Spotify playback and synced lyrics for terminal and SketchyBar";
               homepage = "https://github.com/dimasaf/spoticow";
+              license = licenses.mit;
               mainProgram = "spoticow";
             };
           };

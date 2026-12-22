@@ -102,3 +102,7 @@ nix build --no-link
 ```
 
 See [docs/nix-packaging.md](docs/nix-packaging.md) for notes on how the Nix flake is structured.
+
+## License
+
+[MIT](LICENSE)
