@@ -6,7 +6,7 @@ Both **TUI** and **SketchyBar** modes can run **simultaneously** in both Spotify
 
 ## Features
 
-- **Terminal TUI** (`spoticow`): synced lyrics with timeline, playback controls, Kitty graphics disc/cat animation, and plain-lyrics fallback.
+- **Terminal TUI** (`spoticow`): synced lyrics sung by a Unicode block-graphics cow mascot (`moomoo~`), block-graph equalizer, playback controls, and plain-lyrics fallback — works in any terminal without Kitty graphics.
 - **SketchyBar daemon** (`spoticow --sketchybar`): streams the active lyric line to your macOS menu bar, with `SIGUSR1` toggle between lyrics and `Title · Artist`.
 - **Simultaneous TUI + SketchyBar**: the browser native-messaging relay multiplexes multiple local clients over `~/.spoticow/player.sock`.
 - **User-configurable background service**: enable/disable the macOS LaunchAgent via CLI (`spoticow service enable|disable|status`) or `nix-darwin` (`services.spoticow.enable`).
@@ -85,7 +85,7 @@ services.spoticow = {
 | `←` / `→` | Seek ±5s |
 | `p` / `n` | Previous / next track |
 | `0` | Restart track |
-| `a` | Cycle art (disc / cat / off) |
+| `a` | Cycle art (cowsay / chibi / off) |
 | `r` | Refresh lyrics (bypass cache) |
 | `↑` / `↓` | Scroll plain (unsynced) lyrics |
 | `?` | Toggle help |

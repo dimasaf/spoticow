@@ -24,7 +24,6 @@ type model struct {
 	sleeping, desktop bool
 	width, height     int
 	help, noColor     bool
-	support           tea.ImageSupportMsg
 	art, frame        int
 	lastFrame         time.Time
 
@@ -57,7 +56,7 @@ type eventsClosed struct{}
 
 func (m *model) Init() tea.Cmd {
 	m.pollTimer = time.NewTimer(0)
-	return tea.Batch(tea.RequestImageSupport, m.waitPlayer)
+	return m.waitPlayer
 }
 
 // Polls are disposable. User actions must stay ordered, even across a slow poll.
@@ -147,8 +146,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = v.Width, v.Height
-	case tea.ImageSupportMsg:
-		m.support = v
 	case eventsClosed:
 		m.events = nil
 		m.sleeping = false
@@ -200,7 +197,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.help = false
 		case "a":
-			m.art = (m.art + 1) % 3
+			m.art = (m.art + 1) % artModes
 			m.frame = 0
 		case "r":
 			cmd = tea.Batch(m.reload(true), m.request(""))
