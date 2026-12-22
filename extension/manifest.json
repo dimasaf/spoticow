@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Spoticow",
+  "version": "1.0.0",
+  "description": "Connect your selected Spotify Web tab to Spoticow in your terminal or SketchyBar.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA/hJGJums7uX/1bGPyemOcYLKdkNEk+l3QwETMULOzuLhGYxwdbGsrZ1UAi8U6D4chHjIhP1fpd8HQx7TetF1hKrNg1F7qpG2dpvg2ux7h0B/Opo/bOaa2lKjz9E148OgJcT0AM3IolD63fHjD/otbxVE4dLnJE/qtZcMbxZ5eLNz6O5/FqBd7jrASUX6u6BmxNakmqIBfdS+XWSIz8u/1JjR0txT3+M+4grPMvbY/2W2Syu6HYICWLa9EIb8ceLFON27uP42Rsm22K5pmXg3UuQWfAjYx+nE+U5ZnDHufb2ZV/HlZN5Rcd+hVK0QT+OVptD8yJ54VuJxk6ws67OBCQIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "action": {"default_title": "Connect Spoticow to this Spotify Web tab"},
+  "background": {"service_worker": "worker.js"}
+}
