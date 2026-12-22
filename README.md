@@ -61,7 +61,7 @@ sketchybar --add item spoticow right \
     drawing=off \
     icon="󰎈" \
     label.max_chars=80 \
-    click_script="/usr/bin/pkill -USR1 -f '[s]poticow --sketchybar'"
+    click_script="/usr/bin/pkill -USR1 -u $(id -u) -f '[s]poticow --sketchybar'"
 ```
 
 Clicking the item toggles between **Lyrics** and **`Title · Artist` + animated equalizer**.

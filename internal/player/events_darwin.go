@@ -3,12 +3,15 @@
 package player
 
 /*
+#cgo CFLAGS: -fobjc-arc
 #cgo LDFLAGS: -framework AppKit -framework Foundation -framework CoreFoundation
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 void runEventLoop(void);
 void stopEventLoop(void);
-void *startEvents(uintptr_t handle, bool desktop, int playback, int sleep, int wake);
+bool isSpotifyRunning(void);
+void *startEvents(uintptr_t handle, bool desktop, const char *socketDir, int playback, int sleep, int wake);
 void stopEvents(void *subscription);
 */
 import "C"
@@ -17,23 +20,38 @@ import (
 	"context"
 	"runtime"
 	"runtime/cgo"
+	"unsafe"
 )
 
 // Distributed notifications require the main thread's run loop.
 func init() { runtime.LockOSThread() }
 
 func WithEvents(runMain func()) {
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
+		defer C.stopEventLoop()
 		runMain()
-		C.stopEventLoop()
 	}()
 	C.runEventLoop()
+	<-done
+}
+
+func spotifyRunning() bool {
+	return bool(C.isSpotifyRunning())
 }
 
 func WatchEvents(ctx context.Context, desktop bool) <-chan Event {
 	events := make(eventQueue, 1)
 	h := cgo.NewHandle(events)
-	sub := C.startEvents(C.uintptr_t(h), C.bool(desktop), C.int(PlaybackChanged), C.int(Sleep), C.int(Wake))
+	var cdir *C.char
+	if !desktop {
+		if dir, err := SocketDir(); err == nil {
+			cdir = C.CString(dir)
+			defer C.free(unsafe.Pointer(cdir))
+		}
+	}
+	sub := C.startEvents(C.uintptr_t(h), C.bool(desktop), cdir, C.int(PlaybackChanged), C.int(Sleep), C.int(Wake))
 	context.AfterFunc(ctx, func() { C.stopEvents(sub) })
 	return events
 }

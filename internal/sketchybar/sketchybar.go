@@ -16,15 +16,32 @@ import (
 )
 
 const (
-	DefaultItem       = "spoticow"
-	defaultBarWidth   = 72
-	DefaultOffset     = -750 * time.Millisecond
-	barMusicIcon      = "󰎈"
-	barTrackIcon      = "󰝚"
-	barGapText        = "⋯"
-	lineBackTolerance = 1500 * time.Millisecond
-	eqTickInterval    = 450 * time.Millisecond
+	DefaultItem             = "spoticow"
+	defaultBarWidth         = 72
+	DefaultOffset           = -750 * time.Millisecond
+	barMusicIcon            = "󰎈"
+	barTrackIcon            = "󰝚"
+	barGapText              = "⋯"
+	lineBackTolerance       = 1500 * time.Millisecond
+	eqTickInterval          = 450 * time.Millisecond
+	reconcileInterval       = 60 * time.Second
+	maxExtrapolation        = 3 * time.Second
+	desktopMaxExtrapolation = 6 * time.Second
 )
+
+// ValidateItem rejects SketchyBar item names that could be parsed as flags or
+// property assignments.
+func ValidateItem(item string) error {
+	if item == "" || len(item) > 64 || item[0] == '-' {
+		return fmt.Errorf("invalid SketchyBar item name %q", item)
+	}
+	for _, r := range item {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-') {
+			return fmt.Errorf("invalid SketchyBar item name %q", item)
+		}
+	}
+	return nil
+}
 
 var barEqFrames = [4]string{
 	"▂▆▃▅",
@@ -41,21 +58,20 @@ type barState struct {
 
 // Repeated DOM samples must not extend the lifetime of the original clock.
 func syncSample(prev, next player.Sample) player.Sample {
-	if !prev.At.IsZero() && prev.Err == nil && prev.Playing && prev.Playback == next.Playback {
-		return prev
-	}
-	return next
+	return player.SyncSample(prev, next)
 }
 
-const maxExtrapolation = 3 * time.Second
-
 func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l lyrics.Result, prevLineIdx int, showArtist bool, eqFrame int, offset time.Duration, maxWidth int) (barState, int) {
+	return computeBarStateWithMax(p, sampleAt, now, err, l, prevLineIdx, showArtist, eqFrame, offset, maxWidth, maxExtrapolation)
+}
+
+func computeBarStateWithMax(p player.Playback, sampleAt, now time.Time, err error, l lyrics.Result, prevLineIdx int, showArtist bool, eqFrame int, offset time.Duration, maxWidth int, maxExtrap time.Duration) (barState, int) {
 	if err != nil || !p.Playing || (p.Title == "" && p.ID == "") {
 		return barState{}, -1
 	}
 	pos := p.Position
 	if now.After(sampleAt) {
-		pos += min(now.Sub(sampleAt), maxExtrapolation)
+		pos += min(now.Sub(sampleAt), maxExtrap)
 	}
 	pos = min(max(pos+offset, 0), p.Duration)
 
@@ -138,6 +154,9 @@ func Run(desktop bool, item string, offset time.Duration) error {
 	if item == "" {
 		item = DefaultItem
 	}
+	if err := ValidateItem(item); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -170,7 +189,10 @@ func Run(desktop bool, item string, offset time.Duration) error {
 	}
 	events := player.WatchEvents(ctx, desktop)
 	serveSketchybar(ctx, request, lookup, offset, toggleCh, events, desktop, apply)
-	return apply(context.Background(), barState{})
+	if err := apply(context.Background(), barState{}); err != nil {
+		fmt.Fprintln(os.Stderr, "sketchybar:", err)
+	}
+	return nil
 }
 
 // Only the latest desired state matters while a previous write is in flight.
@@ -189,9 +211,8 @@ func serveSketchybar(
 		cancelLyrics, cancelPoll, cancelWr context.CancelFunc
 		sleeping, repoll, showArtist       bool
 		desired, sent, writing             barState
-		delivered                          bool
-		lastPush                           time.Time
-		retry                              <-chan time.Time
+		delivered, retryArmed              bool
+		lastPush, eqDue                    time.Time
 		backoff                            time.Duration
 	)
 	lastLine := -1
@@ -207,6 +228,9 @@ func serveSketchybar(
 	eqTimer := time.NewTimer(time.Hour)
 	eqTimer.Stop()
 	defer eqTimer.Stop()
+	retryTimer := time.NewTimer(time.Hour)
+	retryTimer.Stop()
+	defer retryTimer.Stop()
 	defer func() {
 		if cancelLyrics != nil {
 			cancelLyrics()
@@ -259,6 +283,10 @@ func serveSketchybar(
 				poll.Stop()
 				lineTimer.Stop()
 				eqTimer.Stop()
+				retryTimer.Stop()
+				eqDue = time.Time{}
+				retryArmed = false
+				backoff = 0
 				if cancelPoll != nil {
 					cancelPoll()
 				}
@@ -271,7 +299,10 @@ func serveSketchybar(
 			case player.Wake:
 				sleeping = false
 				cur.At = time.Time{}
-				delivered, retry = false, nil
+				delivered = false
+				retryTimer.Stop()
+				retryArmed = false
+				backoff = 0
 				if cancelPoll != nil {
 					cancelPoll()
 				}
@@ -308,7 +339,7 @@ func serveSketchybar(
 				poll.Reset(0)
 				continue
 			}
-			poll.Reset(player.PollDelay(s, desktop && events != nil))
+			poll.Reset(player.PollDelay(s, desktop, events != nil))
 			if s.Err != nil {
 				cur.Err = s.Err
 				if player.NoPlayback(s.Err) && cur.Playback != (player.Playback{}) {
@@ -325,8 +356,10 @@ func serveSketchybar(
 		case <-toggles:
 			showArtist = !showArtist
 			eqFrame = 0
+			eqDue = time.Time{}
 		case <-eqTimer.C:
 			eqFrame = (eqFrame + 1) % len(barEqFrames)
+			eqDue = time.Time{}
 		case r := <-results:
 			if r.Generation != generation {
 				continue
@@ -344,31 +377,41 @@ func serveSketchybar(
 					fmt.Fprintln(os.Stderr, "sketchybar:", err)
 				}
 				backoff = min(30*time.Second, max(time.Second, backoff*2))
-				retry = time.After(backoff)
+				retryTimer.Reset(backoff)
+				retryArmed = true
 				delivered = false
 			}
-		case <-retry:
-			retry = nil
+		case <-retryTimer.C:
+			retryArmed = false
 		}
 		if sleeping || ctx.Err() != nil {
 			continue
 		}
 		now := time.Now()
 		lineTimer.Stop()
-		eqTimer.Stop()
-		desired, lastLine = computeBarState(cur.Playback, cur.At, now, cur.Err, lyrics.Result{Lines: lines}, lastLine, showArtist, eqFrame, offset, defaultBarWidth)
+		maxExtrap := maxExtrapolation
+		if desktop && events != nil {
+			maxExtrap = desktopMaxExtrapolation
+		}
+		desired, lastLine = computeBarStateWithMax(cur.Playback, cur.At, now, cur.Err, lyrics.Result{Lines: lines}, lastLine, showArtist, eqFrame, offset, defaultBarWidth, maxExtrap)
 		if desired.drawing && showArtist {
-			eqTimer.Reset(eqTickInterval)
+			if eqDue.IsZero() || !eqDue.After(now) {
+				eqDue = now.Add(eqTickInterval)
+				eqTimer.Reset(eqTickInterval)
+			}
+		} else {
+			eqTimer.Stop()
+			eqDue = time.Time{}
 		}
 		if desired.drawing && !showArtist && lastLine+1 < len(lines) {
 			target := lines[lastLine+1].At - offset
 			due := cur.At.Add(target - cur.Position)
-			if !due.After(cur.At.Add(maxExtrapolation)) && due.After(now) {
-				lineTimer.Reset(time.Until(due))
+			if !due.After(cur.At.Add(maxExtrap)) && due.After(now) {
+				lineTimer.Reset(due.Sub(now))
 			}
 		}
 		// Reconcile after an independent SketchyBar restart even without a reload hook.
-		if cancelWr == nil && retry == nil && (!delivered || desired != sent || desired.drawing && now.Sub(lastPush) >= 10*time.Second) {
+		if cancelWr == nil && !retryArmed && (!delivered || desired != sent || desired.drawing && now.Sub(lastPush) >= reconcileInterval) {
 			wctx, cancel := context.WithCancel(ctx)
 			cancelWr = cancel
 			writing = desired

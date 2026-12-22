@@ -11,6 +11,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -20,10 +22,17 @@ import (
 	"time"
 )
 
-const ExtensionOrigin = "chrome-extension://cfdpnihpepdlpmkmlolhobgaacecolae/"
-const hostName = "local.spoticow"
+const (
+	ExtensionOrigin   = "chrome-extension://cfdpnihpepdlpmkmlolhobgaacecolae/"
+	hostName          = "local.spoticow"
+	maxRelayClients   = 16
+	relayPollCacheTTL = 300 * time.Millisecond
+)
 
-var ErrWeb = errors.New("Open open.spotify.com, then click the Spoticow extension. Not installed? Run spoticow --help.")
+var (
+	ErrWeb        = errors.New("Open open.spotify.com, then click the Spoticow extension. Not installed? Run spoticow --help.")
+	errWebTimeout = errors.New("Spotify Web did not respond in time.")
+)
 
 var browserProfiles = map[string]string{
 	"chrome":   "Google/Chrome",
@@ -33,24 +42,34 @@ var browserProfiles = map[string]string{
 	"chromium": "Chromium",
 }
 
-func resolveHostPath(exe string, lookPath func(string) (string, error), stat func(string) (os.FileInfo, error)) string {
+func resolveHostPath(exe string, lookPath func(string) (string, error), stat func(string) (os.FileInfo, error), evalSymlinks func(string) (string, error)) string {
 	if !strings.HasPrefix(exe, "/nix/store/") {
 		return exe
 	}
-	if p, err := lookPath("spoticow"); err == nil && p != "" && !strings.HasPrefix(p, "/nix/store/") {
+	isTrustedNix := func(candidate string) bool {
+		if candidate == "" || strings.HasPrefix(candidate, "/nix/store/") {
+			return false
+		}
+		resolved, err := evalSymlinks(candidate)
+		if err != nil {
+			return false
+		}
+		return strings.HasPrefix(resolved, "/nix/store/")
+	}
+	if p, err := lookPath("spoticow"); err == nil && isTrustedNix(p) {
 		return p
 	}
 	candidates := []string{
 		"/run/current-system/sw/bin/spoticow",
 	}
-	if user := os.Getenv("USER"); user != "" {
-		candidates = append(candidates, filepath.Join("/etc/profiles/per-user", user, "bin/spoticow"))
+	if u, err := user.Current(); err == nil && u.Username != "" && !strings.ContainsAny(u.Username, "/\\") {
+		candidates = append(candidates, filepath.Join("/etc/profiles/per-user", u.Username, "bin/spoticow"))
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		candidates = append(candidates, filepath.Join(home, ".nix-profile/bin/spoticow"))
 	}
 	for _, c := range candidates {
-		if _, err := stat(c); err == nil {
+		if _, err := stat(c); err == nil && isTrustedNix(c) {
 			return c
 		}
 	}
@@ -62,7 +81,13 @@ func hostExecutable() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return resolveHostPath(exe, exec.LookPath, os.Stat), nil
+	return resolveHostPath(exe, exec.LookPath, os.Stat, filepath.EvalSymlinks), nil
+}
+
+// StableExecutable returns a stable binary path suitable for persistent
+// registrations such as LaunchAgents and Chrome Native Messaging hosts.
+func StableExecutable() (string, error) {
+	return hostExecutable()
 }
 
 func installHostAt(home, browser, exe string) (string, error) {
@@ -187,7 +212,7 @@ func Setup(extFS fs.FS, browser string, openFinder bool) error {
 	return nil
 }
 
-func socketPath() (string, error) {
+func SocketDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -203,6 +228,14 @@ func socketPath() (string, error) {
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return "", errors.New("Directory ~/.spoticow must be private (0700).")
 	}
+	return dir, nil
+}
+
+func socketPath() (string, error) {
+	dir, err := SocketDir()
+	if err != nil {
+		return "", err
+	}
 	return filepath.Join(dir, "player.sock"), nil
 }
 
@@ -212,39 +245,70 @@ func Relay() error {
 	if err != nil {
 		return err
 	}
-	return listenRelay(path, os.Stdin, os.Stdout, 3*time.Second)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return listenRelay(ctx, path, os.Stdin, os.Stdout, 3*time.Second)
 }
 
-func listenRelay(path string, browser io.Reader, output io.Writer, timeout time.Duration) error {
-	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), "player.lock"), os.O_CREATE|os.O_RDWR, 0600)
+func listenRelay(ctx context.Context, path string, browser io.Reader, output io.Writer, timeout time.Duration) error {
+	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), "player.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("Could not acquire local relay lock: %w", err)
+	// Retry briefly to absorb Chrome's overlap when reconnecting the native host.
+	var lockErr error
+	for attempt := range 10 {
+		lockErr = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if lockErr == nil || !errors.Is(lockErr, syscall.EWOULDBLOCK) {
+			break
+		}
+		if attempt < 9 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	if lockErr != nil {
+		return fmt.Errorf("Could not acquire local relay lock: %w", lockErr)
 	}
 	_ = os.Remove(path)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return err
 	}
+	if err := os.Chmod(path, 0600); err != nil {
+		l.Close()
+		_ = os.Remove(path)
+		return err
+	}
 	defer func() {
 		l.Close()
 		_ = os.Remove(path)
 	}()
-	return serveRelay(l, browser, output, timeout)
+	return serveRelay(ctx, l, browser, output, timeout)
 }
 
 type relayReq struct {
-	payload []byte
-	reply   chan []byte
+	payload  []byte
+	readOnly bool
+	reply    chan []byte
+}
+
+func parseRelayAction(payload []byte) (string, bool) {
+	var action string
+	if json.Unmarshal(payload, &action) != nil || !ValidAction(action) {
+		return "", false
+	}
+	return action, true
 }
 
 // The browser owns the relay socket so multiple local clients (such as TUI and
 // SketchyBar) can query and control Spotify Web concurrently.
-func serveRelay(l *net.UnixListener, browser io.Reader, output io.Writer, timeout time.Duration) error {
-	ctx, cancel := context.WithCancel(context.Background())
+func serveRelay(parent context.Context, l *net.UnixListener, browser io.Reader, output io.Writer, timeout time.Duration) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	replies := make(chan []byte)
@@ -273,15 +337,23 @@ func serveRelay(l *net.UnixListener, browser io.Reader, output io.Writer, timeou
 	stopAccept := context.AfterFunc(ctx, func() { l.Close() })
 	defer stopAccept()
 
+	sem := make(chan struct{}, maxRelayClients)
 	var wg sync.WaitGroup
 	for {
 		c, err := l.AcceptUnix()
 		if err != nil {
 			break
 		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			c.Close()
+			continue
+		}
 		wg.Add(1)
 		go func(conn net.Conn) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			defer conn.Close()
 			stopConn := context.AfterFunc(ctx, func() { conn.Close() })
 			defer stopConn()
@@ -290,15 +362,22 @@ func serveRelay(l *net.UnixListener, browser io.Reader, output io.Writer, timeou
 				if err != nil {
 					return
 				}
+				action, ok := parseRelayAction(payload)
+				if !ok {
+					return
+				}
 				replyCh := make(chan []byte, 1)
 				select {
-				case requests <- relayReq{payload: payload, reply: replyCh}:
+				case requests <- relayReq{payload: payload, readOnly: action == "", reply: replyCh}:
 				case <-ctx.Done():
 					return
 				}
 				select {
 				case resp := <-replyCh:
-					if writeFrame(conn, resp) != nil {
+					_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+					err := writeFrame(conn, resp)
+					_ = conn.SetWriteDeadline(time.Time{})
+					if err != nil {
 						return
 					}
 				case <-ctx.Done():
@@ -312,11 +391,22 @@ func serveRelay(l *net.UnixListener, browser io.Reader, output io.Writer, timeou
 }
 
 func broker(ctx context.Context, requests <-chan relayReq, output io.Writer, replies <-chan []byte, timeout time.Duration) error {
+	var (
+		cached   []byte
+		cachedAt time.Time
+	)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case req := <-requests:
+			if req.readOnly && cached != nil && time.Since(cachedAt) < relayPollCacheTTL {
+				req.reply <- cached
+				continue
+			}
+			if !req.readOnly {
+				cached = nil
+			}
 			if err := writeFrame(output, req.payload); err != nil {
 				return err
 			}
@@ -331,6 +421,9 @@ func broker(ctx context.Context, requests <-chan relayReq, output io.Writer, rep
 				return context.DeadlineExceeded
 			case response := <-replies:
 				timer.Stop()
+				if req.readOnly {
+					cached, cachedAt = response, time.Now()
+				}
 				req.reply <- response
 			}
 		}
@@ -339,6 +432,7 @@ func broker(ctx context.Context, requests <-chan relayReq, output io.Writer, rep
 
 type WebClient struct {
 	path   string
+	reqMu  sync.Mutex
 	mu     sync.Mutex
 	conn   net.Conn
 	closed bool
@@ -383,8 +477,17 @@ func (w *WebClient) connection(ctx context.Context) (net.Conn, error) {
 }
 
 func (w *WebClient) Request(ctx context.Context, action string) (Playback, error) {
+	if !ValidAction(action) {
+		return Playback{}, errors.New("Unknown command. Press ? for help.")
+	}
+	w.reqMu.Lock()
+	defer w.reqMu.Unlock()
+
 	c, err := w.connection(ctx)
 	if err != nil || ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return Playback{}, fmt.Errorf("%w: %w", ErrWeb, context.Canceled)
+		}
 		return Playback{}, ErrWeb
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
@@ -396,7 +499,14 @@ func (w *WebClient) Request(ctx context.Context, action string) (Playback, error
 			w.conn = nil
 		}
 		w.mu.Unlock()
-		return Playback{}, ErrWeb
+		switch ctx.Err() {
+		case context.DeadlineExceeded:
+			return Playback{}, fmt.Errorf("%w: %w", errWebTimeout, context.DeadlineExceeded)
+		case context.Canceled:
+			return Playback{}, fmt.Errorf("%w: %w", ErrWeb, context.Canceled)
+		default:
+			return Playback{}, ErrWeb
+		}
 	}
 	return Decode(out)
 }

@@ -14,7 +14,34 @@ const (
 	artModes
 )
 
-var blockLevels = []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
+var (
+	blockStrs = [8]string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"}
+
+	eqFaintStyle      = lipgloss.NewStyle().Faint(true)
+	eqLowStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("#1DB954"))
+	eqHighStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("#2DD4BF"))
+	cowBodyStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#F5F5F0"))
+	cowSpotStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#4C566A"))
+	cowSnoutStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("#F5A9B8"))
+	cowNoteStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("#1DB954")).Bold(true)
+	cowMutedStyle     = lipgloss.NewStyle().Faint(true)
+	bubbleBorderStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#1DB954"))
+	bubbleTextColor   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.ANSIColor(6))
+	bubbleTextNoColor = lipgloss.NewStyle().Bold(true)
+)
+
+func eqLevel(i, width, frame int) int {
+	// Combine two phase-shifted patterns so adjacent bars move organically.
+	v := (i*3 + frame*2) % 8
+	if (i+frame)%3 == 0 {
+		v = 7 - v
+	}
+	// Gently taper the outer edges so the spectrum peaks near the middle.
+	if i == 0 || i == width-1 {
+		v = min(v, 3)
+	}
+	return v
+}
 
 // renderBottomEqualizer renders a 1-row full-width block-graph equalizer that
 // matches the width of the playback timeline bar.
@@ -27,117 +54,101 @@ func renderBottomEqualizer(width, frame int, playing, noColor bool) string {
 		if noColor {
 			return s
 		}
-		return lipgloss.NewStyle().Faint(true).Render(s)
+		return eqFaintStyle.Render(s)
 	}
-
-	lowStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#1DB954"))
-	highStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#2DD4BF"))
 
 	var out strings.Builder
-	for i := range width {
-		// Combine two phase-shifted patterns so adjacent bars move organically.
-		v := (i*3 + frame*2) % 8
-		if (i+frame)%3 == 0 {
-			v = 7 - v
+	if noColor {
+		out.Grow(width * 3)
+		for i := range width {
+			out.WriteString(blockStrs[eqLevel(i, width, frame)])
 		}
-		// Gently taper the outer edges so the spectrum peaks near the middle.
-		if i == 0 || i == width-1 {
-			v = min(v, 3)
-		}
-		ch := string(blockLevels[v])
-		if noColor {
-			out.WriteString(ch)
-		} else if v >= 5 {
-			out.WriteString(highStyle.Render(ch))
-		} else {
-			out.WriteString(lowStyle.Render(ch))
-		}
+		return out.String()
 	}
+
+	out.Grow(width * 6)
+	var run strings.Builder
+	run.Grow(width * 3)
+	runHigh := false
+	flush := func() {
+		if run.Len() == 0 {
+			return
+		}
+		if runHigh {
+			out.WriteString(eqHighStyle.Render(run.String()))
+		} else {
+			out.WriteString(eqLowStyle.Render(run.String()))
+		}
+		run.Reset()
+	}
+	for i := range width {
+		v := eqLevel(i, width, frame)
+		high := v >= 5
+		if run.Len() > 0 && high != runHigh {
+			flush()
+		}
+		runHigh = high
+		run.WriteString(blockStrs[v])
+	}
+	flush()
 	return out.String()
+}
+
+func styleIf(noColor bool, st lipgloss.Style, s string) string {
+	if noColor {
+		return s
+	}
+	return st.Render(s)
 }
 
 // renderCowsay returns the classic 5-line animated cowsay mascot.
 func renderCowsay(frame int, playing, noColor bool) []string {
 	f := frame % 4
-	body := lipgloss.NewStyle()
-	snout := lipgloss.NewStyle()
-	note := lipgloss.NewStyle()
-	muted := lipgloss.NewStyle().Faint(true)
-	if !noColor {
-		body = body.Foreground(lipgloss.Color("#F5F5F0"))
-		snout = snout.Foreground(lipgloss.Color("#F5A9B8"))
-		note = note.Foreground(lipgloss.Color("#1DB954")).Bold(true)
-	}
-	r := func(st lipgloss.Style, s string) string {
-		if noColor {
-			return s
-		}
-		return st.Render(s)
-	}
-
 	var eyes, tail, badge string
 	if !playing {
 		eyes = "--"
 		tail = `)\/\`
-		badge = r(muted, " zZz")
+		badge = styleIf(noColor, cowMutedStyle, " zZz")
 	} else {
 		switch f {
 		case 0:
 			eyes = "oo"
 			tail = `)\/\`
-			badge = r(note, "  ♪ ")
+			badge = styleIf(noColor, cowNoteStyle, "  ♪ ")
 		case 1:
 			eyes = "^^"
 			tail = `)/\/`
-			badge = r(note, "  ♫ ")
+			badge = styleIf(noColor, cowNoteStyle, "  ♫ ")
 		case 2:
 			eyes = "oo"
 			tail = `)\/\`
-			badge = r(note, "  ♫ ")
+			badge = styleIf(noColor, cowNoteStyle, "  ♫ ")
 		default:
 			eyes = "oO"
 			tail = `)/\/`
-			badge = r(note, "  ♪ ")
+			badge = styleIf(noColor, cowNoteStyle, "  ♪ ")
 		}
 	}
 
 	return []string{
-		r(muted, ` \`) + "   " + r(body, `^__^`) + badge + "        ",
-		"  " + r(muted, `\`) + "  " + r(body, "("+eyes+`)`+`\_______`) + "    ",
-		"     " + r(snout, `(__)`) + r(body, `\       `+tail) + " ",
-		"         " + r(body, `||----w |`) + "    ",
-		"         " + r(body, `||     ||`) + "    ",
+		styleIf(noColor, cowMutedStyle, ` \`) + "   " + styleIf(noColor, cowBodyStyle, `^__^`) + badge + "        ",
+		"  " + styleIf(noColor, cowMutedStyle, `\`) + "  " + styleIf(noColor, cowBodyStyle, "("+eyes+`)`+`\_______`) + "    ",
+		"     " + styleIf(noColor, cowSnoutStyle, `(__)`) + styleIf(noColor, cowBodyStyle, `\       `+tail) + " ",
+		"         " + styleIf(noColor, cowBodyStyle, `||----w |`) + "    ",
+		"         " + styleIf(noColor, cowBodyStyle, `||     ||`) + "    ",
 	}
 }
 
 // renderChibiCow returns a compact 4-line standing block-art cow mascot.
 func renderChibiCow(frame int, playing, noColor bool) []string {
 	f := frame % 4
-	body := lipgloss.NewStyle()
-	spot := lipgloss.NewStyle()
-	snout := lipgloss.NewStyle()
-	note := lipgloss.NewStyle()
-	muted := lipgloss.NewStyle().Faint(true)
-	if !noColor {
-		body = body.Foreground(lipgloss.Color("#F5F5F0"))
-		spot = spot.Foreground(lipgloss.Color("#4C566A"))
-		snout = snout.Foreground(lipgloss.Color("#F5A9B8"))
-		note = note.Foreground(lipgloss.Color("#1DB954")).Bold(true)
-	}
-	r := func(st lipgloss.Style, s string) string {
-		if noColor {
-			return s
-		}
-		return st.Render(s)
-	}
-
 	var eyes, nose, tail, legs, badge string
 	if !playing {
 		eyes = "─  ─"
 		nose = "(oo)"
 		tail = "╰╮"
 		legs = "▀   ▀"
-		badge = r(muted, "   zZz")
+		badge = styleIf(noColor, cowMutedStyle, "   zZz")
 	} else {
 		switch f {
 		case 0:
@@ -145,33 +156,33 @@ func renderChibiCow(frame int, playing, noColor bool) []string {
 			nose = "(oo)"
 			tail = "╰╮"
 			legs = "▀   ▀"
-			badge = r(note, "    ♪ ")
+			badge = styleIf(noColor, cowNoteStyle, "    ♪ ")
 		case 1:
 			eyes = "◠  ◠"
 			nose = "(oO)"
 			tail = "╭╯"
 			legs = " ▀ ▀ "
-			badge = r(note, "    ♫ ")
+			badge = styleIf(noColor, cowNoteStyle, "    ♫ ")
 		case 2:
 			eyes = "•  •"
 			nose = "(oo)"
 			tail = "╰╮"
 			legs = "▀   ▀"
-			badge = r(note, "    ♫ ")
+			badge = styleIf(noColor, cowNoteStyle, "    ♫ ")
 		default:
 			eyes = "◠  ◠"
 			nose = "(oo)"
 			tail = "╭╯"
 			legs = " ▀ ▀ "
-			badge = r(note, "    ♪ ")
+			badge = styleIf(noColor, cowNoteStyle, "    ♪ ")
 		}
 	}
 
 	return []string{
-		r(spot, "▝▜") + r(body, "▄  ▄") + r(spot, "▛▘") + badge + "  ",
-		" " + r(body, "▐"+eyes+"▌▄▄▄▄▄▖") + "  ",
-		" " + r(body, "▐") + r(snout, nose) + r(body, "▌") + r(spot, "░") + r(body, "██") + r(spot, "░") + r(body, "█"+tail),
-		"  " + r(body, "▀▀▀▀ "+legs) + "   ",
+		styleIf(noColor, cowSpotStyle, "▝▜") + styleIf(noColor, cowBodyStyle, "▄  ▄") + styleIf(noColor, cowSpotStyle, "▛▘") + badge + "  ",
+		" " + styleIf(noColor, cowBodyStyle, "▐"+eyes+"▌▄▄▄▄▄▖") + "  ",
+		" " + styleIf(noColor, cowBodyStyle, "▐") + styleIf(noColor, cowSnoutStyle, nose) + styleIf(noColor, cowBodyStyle, "▌") + styleIf(noColor, cowSpotStyle, "░") + styleIf(noColor, cowBodyStyle, "██") + styleIf(noColor, cowSpotStyle, "░") + styleIf(noColor, cowBodyStyle, "█"+tail),
+		"  " + styleIf(noColor, cowBodyStyle, "▀▀▀▀ "+legs) + "   ",
 	}
 }
 
@@ -193,17 +204,9 @@ func renderSpeechBubble(lines []string, maxWidth int, includeStem, noColor bool)
 		inner = min(inner, maxWidth-6)
 	}
 
-	border := lipgloss.NewStyle()
-	textStyle := lipgloss.NewStyle().Bold(true)
-	if !noColor {
-		border = border.Foreground(lipgloss.Color("#1DB954"))
-		textStyle = textStyle.Foreground(lipgloss.ANSIColor(6))
-	}
-	b := func(s string) string {
-		if noColor {
-			return s
-		}
-		return border.Render(s)
+	textStyle := bubbleTextColor
+	if noColor {
+		textStyle = bubbleTextNoColor
 	}
 
 	barWidth := inner + 2
@@ -211,7 +214,7 @@ func renderSpeechBubble(lines []string, maxWidth int, includeStem, noColor bool)
 	rightBar := barWidth - leftBar - 1
 
 	out := make([]string, 0, len(lines)+3)
-	out = append(out, b("╭"+strings.Repeat("─", barWidth)+"╮"))
+	out = append(out, styleIf(noColor, bubbleBorderStyle, "╭"+strings.Repeat("─", barWidth)+"╮"))
 	for i, l := range lines {
 		display := ansi.Truncate(l, inner, "…")
 		if noColor && i == 0 && inner >= 4 && ansi.StringWidth(display)+2 <= inner {
@@ -221,11 +224,11 @@ func renderSpeechBubble(lines []string, maxWidth int, includeStem, noColor bool)
 		leftPad := pad / 2
 		rightPad := pad - leftPad
 		content := strings.Repeat(" ", leftPad) + textStyle.Render(display) + strings.Repeat(" ", rightPad)
-		out = append(out, b("│")+" "+content+" "+b("│"))
+		out = append(out, styleIf(noColor, bubbleBorderStyle, "│")+" "+content+" "+styleIf(noColor, bubbleBorderStyle, "│"))
 	}
-	out = append(out, b("╰"+strings.Repeat("─", leftBar)+"┬"+strings.Repeat("─", rightBar)+"╯"))
+	out = append(out, styleIf(noColor, bubbleBorderStyle, "╰"+strings.Repeat("─", leftBar)+"┬"+strings.Repeat("─", rightBar)+"╯"))
 	if includeStem {
-		out = append(out, b("╲"))
+		out = append(out, styleIf(noColor, bubbleBorderStyle, "╲"))
 	}
 	return out
 }

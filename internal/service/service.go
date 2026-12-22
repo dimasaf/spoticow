@@ -12,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"spoticow/internal/player"
+	"spoticow/internal/sketchybar"
 )
 
 const Label = "local.spoticow.sketchybar"
@@ -28,6 +31,25 @@ func plistPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(home, "Library/LaunchAgents", Label+".plist"), nil
+}
+
+func ensureLogDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(home, "Library/Logs/spoticow")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return "", errors.New("Directory ~/Library/Logs/spoticow must be private (0700).")
+	}
+	return dir, nil
 }
 
 func buildArgs(exe string, opts Options) []string {
@@ -50,7 +72,7 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
-func renderPlist(exe string, opts Options) string {
+func renderPlist(exe, logDir string, opts Options) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
@@ -63,10 +85,38 @@ func renderPlist(exe string, opts Options) string {
 	b.WriteString("\t</array>\n")
 	b.WriteString("\t<key>RunAtLoad</key>\n\t<true/>\n")
 	b.WriteString("\t<key>KeepAlive</key>\n\t<true/>\n")
-	b.WriteString("\t<key>StandardOutPath</key>\n\t<string>/tmp/spoticow-sketchybar.out.log</string>\n")
-	b.WriteString("\t<key>StandardErrorPath</key>\n\t<string>/tmp/spoticow-sketchybar.err.log</string>\n")
+	b.WriteString("\t<key>LowPriorityBackgroundIO</key>\n\t<true/>\n")
+	if logDir != "" {
+		b.WriteString("\t<key>StandardOutPath</key>\n\t<string>" + xmlEscape(filepath.Join(logDir, "sketchybar.out.log")) + "</string>\n")
+		b.WriteString("\t<key>StandardErrorPath</key>\n\t<string>" + xmlEscape(filepath.Join(logDir, "sketchybar.err.log")) + "</string>\n")
+	}
 	b.WriteString("</dict>\n</plist>\n")
 	return b.String()
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".spoticow-plist-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func domainTarget() string {
@@ -77,7 +127,16 @@ func Enable(opts Options) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("Background service management is only supported on macOS.")
 	}
-	exe, err := os.Executable()
+	if opts.BarItem != "" {
+		if err := sketchybar.ValidateItem(opts.BarItem); err != nil {
+			return err
+		}
+	}
+	exe, err := player.StableExecutable()
+	if err != nil {
+		return err
+	}
+	logDir, err := ensureLogDir()
 	if err != nil {
 		return err
 	}
@@ -85,10 +144,7 @@ func Enable(opts Options) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, []byte(renderPlist(exe, opts)), 0644); err != nil {
+	if err := writeFileAtomic(path, []byte(renderPlist(exe, logDir, opts)), 0600); err != nil {
 		return err
 	}
 	domain := domainTarget()

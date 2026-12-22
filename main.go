@@ -23,7 +23,7 @@ func main() {
 }
 
 func runMain() {
-	if len(os.Args) == 2 && os.Args[1] == player.ExtensionOrigin {
+	if len(os.Args) >= 2 && os.Args[1] == player.ExtensionOrigin {
 		if err := player.Relay(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -118,27 +118,40 @@ func runSetup(args []string) {
 }
 
 func runService(args []string) {
+	const usage = "Usage: spoticow service <enable|disable|status> [--desktop] [--bar-item NAME] [--offset DURATION]"
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: spoticow service <enable|disable|status> [--desktop] [--bar-item NAME] [--offset DURATION]")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	fs := flag.NewFlagSet("service", flag.ExitOnError)
-	desktop := fs.Bool("desktop", false, "use Spotify Desktop")
-	barItem := fs.String("bar-item", sketchybar.DefaultItem, "SketchyBar item name")
-	barOffset := fs.Duration("offset", sketchybar.DefaultOffset, "shift SketchyBar lyric timing")
-	_ = fs.Parse(args[1:])
 
 	var err error
 	switch args[0] {
 	case "enable":
+		fs := flag.NewFlagSet("service enable", flag.ExitOnError)
+		desktop := fs.Bool("desktop", false, "use Spotify Desktop")
+		barItem := fs.String("bar-item", sketchybar.DefaultItem, "SketchyBar item name")
+		barOffset := fs.Duration("offset", sketchybar.DefaultOffset, "shift SketchyBar lyric timing")
+		_ = fs.Parse(args[1:])
+		if fs.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
 		err = service.Enable(service.Options{
 			Desktop: *desktop,
 			BarItem: *barItem,
 			Offset:  *barOffset,
 		})
 	case "disable":
+		if len(args) > 1 {
+			fmt.Fprintln(os.Stderr, "Usage: spoticow service disable")
+			os.Exit(2)
+		}
 		err = service.Disable()
 	case "status":
+		if len(args) > 1 {
+			fmt.Fprintln(os.Stderr, "Usage: spoticow service status")
+			os.Exit(2)
+		}
 		err = service.Status()
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown service command %q. Use enable, disable, or status.\n", args[0])

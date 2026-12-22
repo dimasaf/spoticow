@@ -39,7 +39,7 @@ async function player(action) {
     }
   }
   const title = titleNode?.textContent.trim() || trackLink?.textContent.trim() || media?.title;
-  const artists = Array.from(document.querySelectorAll('[data-testid="context-item-info-artist"]'), a => a.textContent.trim());
+  const artists = Array.from((widget || document).querySelectorAll('[data-testid="context-item-info-artist"]'), a => a.textContent.trim());
   const readTime = name => {
     const text = get(name)?.textContent.trim();
     if (!/^(?:\d+:)?\d+:[0-5]\d$/.test(text)) return undefined;

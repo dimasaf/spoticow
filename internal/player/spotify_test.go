@@ -86,3 +86,54 @@ function run() {
 		t.Fatalf("seek targets and observed positions: got %s, want %v", out, want)
 	}
 }
+
+func TestValidActionAndHelpers(t *testing.T) {
+	for _, a := range []string{"", "toggle", "next", "previous", "back", "forward", "restart"} {
+		if !ValidAction(a) {
+			t.Fatalf("ValidAction(%q) = false", a)
+		}
+	}
+	for _, a := range []string{"eval", "play", "toggle ", "../"} {
+		if ValidAction(a) {
+			t.Fatalf("ValidAction(%q) = true", a)
+		}
+	}
+	if NoPlayback(context.Canceled) || NoPlayback(context.DeadlineExceeded) {
+		t.Fatal("cancellation/timeout must not be NoPlayback")
+	}
+	if !NoPlayback(ErrWeb) || !NoPlayback(ErrClosed) || !NoPlayback(ErrDenied) {
+		t.Fatal("expected NoPlayback for terminal player states")
+	}
+
+	longTitle := strings.Repeat("音", 600)
+	p, err := Decode([]byte(`{"title":"` + longTitle + `","durationMS":60000}`))
+	if err != nil || len([]rune(p.Title)) != maxMetadataRunes {
+		t.Fatalf("clamped title len = %d, err = %v", len([]rune(p.Title)), err)
+	}
+}
+
+func TestPollDelay(t *testing.T) {
+	playing := Sample{Playback: Playback{Playing: true}}
+	paused := Sample{Playback: Playback{Playing: false}}
+	if d := PollDelay(Sample{Err: ErrDenied}, true, true); d != time.Minute {
+		t.Fatalf("ErrDenied = %v", d)
+	}
+	if d := PollDelay(playing, true, true); d != 5*time.Second {
+		t.Fatalf("desktop+events playing = %v, want 5s", d)
+	}
+	if d := PollDelay(paused, true, true); d != 30*time.Second {
+		t.Fatalf("desktop+events paused = %v, want 30s", d)
+	}
+	if d := PollDelay(Sample{Err: ErrWeb}, false, true); d != 30*time.Second {
+		t.Fatalf("web+events disconnected = %v, want 30s", d)
+	}
+	if d := PollDelay(Sample{Err: ErrWeb}, false, false); d != 5*time.Second {
+		t.Fatalf("web no-events disconnected = %v, want 5s", d)
+	}
+	if d := PollDelay(paused, false, true); d != 3*time.Second {
+		t.Fatalf("web paused = %v, want 3s", d)
+	}
+	if d := PollDelay(playing, false, true); d != time.Second {
+		t.Fatalf("web playing = %v, want 1s", d)
+	}
+}

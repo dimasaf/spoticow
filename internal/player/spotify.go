@@ -40,28 +40,58 @@ func (p Playback) SameTrack(q Playback) bool {
 	return p.ID == q.ID && p.Title == q.Title && p.Artist == q.Artist && p.Duration == q.Duration
 }
 
+// Repeated DOM samples must not extend the lifetime of the original clock.
+func SyncSample(prev, next Sample) Sample {
+	if !prev.At.IsZero() && prev.Err == nil && prev.Playing && prev.Playback == next.Playback {
+		return prev
+	}
+	return next
+}
+
+func ValidAction(action string) bool {
+	switch action {
+	case "", "toggle", "next", "previous", "back", "forward", "restart":
+		return true
+	default:
+		return false
+	}
+}
+
 func NoPlayback(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
 	return errors.Is(err, ErrWeb) || errors.Is(err, ErrClosed) || errors.Is(err, ErrDenied) || errors.Is(err, errIdle) || errors.Is(err, errMetadata)
 }
 
-func PollDelay(s Sample, desktopEvents bool) time.Duration {
+func PollDelay(s Sample, desktop, hasEvents bool) time.Duration {
 	switch {
 	case errors.Is(s.Err, ErrDenied):
 		return time.Minute
-	case desktopEvents && (errors.Is(s.Err, ErrClosed) || errors.Is(s.Err, errIdle) || s.Err == nil && !s.Playing):
+	case hasEvents && desktop && (errors.Is(s.Err, ErrClosed) || errors.Is(s.Err, errIdle) || s.Err == nil && !s.Playing):
 		return 30 * time.Second
-	case errors.Is(s.Err, ErrClosed):
+	case hasEvents && desktop && s.Err == nil && s.Playing:
 		return 5 * time.Second
+	case hasEvents && !desktop && errors.Is(s.Err, ErrWeb):
+		return 30 * time.Second
+	case errors.Is(s.Err, ErrClosed), errors.Is(s.Err, ErrWeb):
+		return 5 * time.Second
+	case errors.Is(s.Err, errIdle), s.Err == nil && !s.Playing:
+		return 3 * time.Second
 	default:
 		return time.Second
 	}
 }
 
 func Desktop(ctx context.Context, action string) (Playback, error) {
-	switch action {
-	case "", "toggle", "next", "previous", "back", "forward", "restart":
-	default:
+	if !ValidAction(action) {
 		return Playback{}, errors.New("Unknown command. Press ? for help.")
+	}
+	if err := ctx.Err(); err != nil {
+		return Playback{}, err
+	}
+	if !spotifyRunning() {
+		return Playback{}, ErrClosed
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", spotifyScript, action)
 	out, err := cmd.Output()
@@ -75,6 +105,22 @@ func Desktop(ctx context.Context, action string) (Playback, error) {
 		return Playback{}, errSpotify
 	}
 	return Decode(out)
+}
+
+const maxMetadataRunes = 512
+
+func clampRunes(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == maxLen {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }
 
 func Decode(out []byte) (Playback, error) {
@@ -105,7 +151,10 @@ func Decode(out []byte) (Playback, error) {
 		return Playback{}, errSpotify
 	}
 	return Playback{
-		ID: r.ID, Title: r.Title, Artist: r.Artist, Playing: r.Playing,
+		ID:       clampRunes(r.ID, maxMetadataRunes),
+		Title:    clampRunes(r.Title, maxMetadataRunes),
+		Artist:   clampRunes(r.Artist, maxMetadataRunes),
+		Playing:  r.Playing,
 		Position: time.Duration(min(max(0, r.PositionMS), r.DurationMS)) * time.Millisecond,
 		Duration: time.Duration(r.DurationMS) * time.Millisecond,
 	}, nil

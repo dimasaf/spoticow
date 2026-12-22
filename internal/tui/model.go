@@ -11,7 +11,11 @@ import (
 	"spoticow/internal/player"
 )
 
-const maxQueuedControls = 8
+const (
+	maxQueuedControls   = 8
+	maxTUIExtrapolation = 6 * time.Second
+	artFrameInterval    = 200 * time.Millisecond
+)
 
 type poll struct{}
 type pulse time.Time
@@ -28,14 +32,25 @@ type model struct {
 	lastFrame         time.Time
 
 	player.Sample
-	now                    time.Time
-	busy, ticking, loading bool
-	queue                  []string
-	queueOverflow          bool
+	now              time.Time
+	busy, repoll     bool
+	ticking, loading bool
+	queue            []string
+	queueOverflow    bool
 	lyrics.Result
 	lyrics       lyrics.Client
 	cancelLyrics context.CancelFunc
 	scroll       int
+}
+
+func (m *model) close() {
+	if m.pollTimer != nil {
+		m.pollTimer.Stop()
+	}
+	if m.cancelLyrics != nil {
+		m.cancelLyrics()
+		m.cancelLyrics = nil
+	}
 }
 
 func (m *model) waitPlayer() tea.Msg {
@@ -105,10 +120,29 @@ func (m *model) reload(refresh bool) tea.Cmd {
 
 func (m *model) position() time.Duration {
 	pos := m.Position
-	if m.Playing && m.Err == nil {
-		pos += m.now.Sub(m.At)
+	if m.Playing && m.Err == nil && m.now.After(m.At) {
+		pos += min(m.now.Sub(m.At), maxTUIExtrapolation)
 	}
 	return min(max(pos, 0), m.Duration)
+}
+
+func (m *model) nextTickDelay() time.Duration {
+	if m.showArt() {
+		return artFrameInterval
+	}
+	pos := m.position()
+	delay := time.Second - pos%time.Second
+	if delay < 50*time.Millisecond {
+		delay = time.Second
+	}
+	if len(m.Lines) > 0 {
+		if next := lyrics.ActiveLine(m.Lines, pos) + 1; next < len(m.Lines) {
+			if until := m.Lines[next].At - pos; until > 0 && until < delay {
+				delay = max(until, 50*time.Millisecond)
+			}
+		}
+	}
+	return delay
 }
 
 func (m *model) receive(s player.Sample) tea.Cmd {
@@ -125,7 +159,7 @@ func (m *model) receive(s player.Sample) tea.Cmd {
 	}
 	s.Title, s.Artist = lyrics.Clean(s.Title), lyrics.Clean(s.Artist)
 	changed := !m.SameTrack(s.Playback)
-	m.Sample, m.now = s, s.At
+	m.Sample, m.now = player.SyncSample(m.Sample, s), s.At
 	var load, next tea.Cmd
 	if changed {
 		m.frame = 0
@@ -149,14 +183,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case eventsClosed:
 		m.events = nil
 		m.sleeping = false
-		m.pollTimer.Reset(0)
+		if m.pollTimer != nil {
+			m.pollTimer.Reset(0)
+		}
 		cmd = m.waitPlayer
 	case player.Event:
 		m.sleeping = v == player.Sleep || m.sleeping && v != player.Wake
 		if m.sleeping {
-			m.pollTimer.Stop()
+			if m.pollTimer != nil {
+				m.pollTimer.Stop()
+			}
+			if m.cancelLyrics != nil {
+				m.cancelLyrics()
+				m.cancelLyrics = nil
+			}
+			m.queue = nil
+			m.queueOverflow = false
+			m.repoll = false
 		} else if !errors.Is(m.Err, player.ErrDenied) {
-			m.pollTimer.Reset(0)
+			if m.busy {
+				m.repoll = true
+			} else if m.pollTimer != nil {
+				m.pollTimer.Reset(0)
+			}
 		}
 		cmd = m.waitPlayer
 	case poll:
@@ -169,7 +218,12 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case player.Sample:
 		cmd = m.receive(v)
 		if m.pollTimer != nil && !m.sleeping && !m.busy && !errors.Is(v.Err, player.ErrDenied) {
-			m.pollTimer.Reset(player.PollDelay(v, m.desktop && m.events != nil))
+			if m.repoll {
+				m.repoll = false
+				m.pollTimer.Reset(0)
+			} else {
+				m.pollTimer.Reset(player.PollDelay(v, m.desktop, m.events != nil))
+			}
 		}
 	case lyrics.Result:
 		if v.Generation == m.Generation {
@@ -180,7 +234,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if t := time.Time(v); t.After(m.now) {
 			m.now = t
 		}
-		if m.Playing && m.showArt() && m.now.Sub(m.lastFrame) >= 200*time.Millisecond {
+		if m.Playing && m.showArt() && m.now.Sub(m.lastFrame) >= 180*time.Millisecond {
 			m.frame = (m.frame + 1) % 4
 			m.lastFrame = m.now
 		}
@@ -223,7 +277,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if !m.sleeping && !m.ticking && m.Playing && m.Err == nil && !m.help && (len(m.Lines) > 0 || m.showArt()) {
 		m.ticking = true
-		cmd = tea.Batch(cmd, tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return pulse(t) }))
+		cmd = tea.Batch(cmd, tea.Tick(m.nextTickDelay(), func(t time.Time) tea.Msg { return pulse(t) }))
 	}
 	return m, cmd
 }

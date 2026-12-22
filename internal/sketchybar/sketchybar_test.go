@@ -337,3 +337,122 @@ func TestDaemonSlowWriter(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateItem(t *testing.T) {
+	for _, ok := range []string{"spoticow", "media.spotify", "music_bar-1"} {
+		if err := ValidateItem(ok); err != nil {
+			t.Errorf("ValidateItem(%q) failed: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "-item", "--remove", "a=b", "a b", "foo\nbar", strings.Repeat("a", 65)} {
+		if err := ValidateItem(bad); err == nil {
+			t.Errorf("ValidateItem(%q) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestDaemonEqTimerCadenceStable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		toggleCh := make(chan os.Signal, 1)
+
+		var mu sync.Mutex
+		var times []time.Duration
+		toggled := false
+		start := time.Now()
+		request := func(context.Context, string) (player.Playback, error) {
+			return player.Playback{
+				ID: "spotify:track:" + testutil.TrackID, Title: "Song", Artist: "Artist",
+				Duration: 3 * time.Minute, Playing: true,
+			}, nil
+		}
+		apply := func(_ context.Context, state barState) error {
+			mu.Lock()
+			if !toggled && state.drawing {
+				toggled = true
+				toggleCh <- syscall.SIGUSR1
+			} else if toggled && strings.HasPrefix(state.label, "Song · Artist  ") {
+				times = append(times, time.Since(start))
+			}
+			mu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		}
+		go serveSketchybar(ctx, request, nil, 0, toggleCh, nil, false, apply)
+		time.Sleep(2400 * time.Millisecond)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(times) < 5 {
+			t.Fatalf("expected at least 5 EQ frames, got %v", times)
+		}
+		// After the first toggled write (delayed 50ms by the prior write), every
+		// subsequent EQ tick must stay anchored to exact 450ms intervals across
+		// concurrent 1s polls and 50ms write latencies.
+		for i := 2; i < len(times); i++ {
+			delta := times[i] - times[i-1]
+			if delta != eqTickInterval {
+				t.Fatalf("EQ frame %d delta = %v, want %v (all: %v)", i, delta, eqTickInterval, times)
+			}
+		}
+	})
+}
+
+func TestDaemonSleepCancelsRetryTimer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := make(chan player.Event)
+		var writes int
+		request := func(context.Context, string) (player.Playback, error) {
+			return player.Playback{Title: "Song", Playing: true}, nil
+		}
+		go serveSketchybar(ctx, request, nil, 0, nil, events, true, func(context.Context, barState) error {
+			writes++
+			return errors.New("sketchybar down")
+		})
+		synctest.Wait()
+		if writes != 1 {
+			t.Fatalf("expected initial failed write, got %d", writes)
+		}
+		// Entering Sleep must disarm the 1s retry timer so no writes occur while sleeping.
+		events <- player.Sleep
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if writes != 1 {
+			t.Fatalf("retry timer fired during sleep: writes=%d", writes)
+		}
+	})
+}
+
+func TestDaemonWebIdleBackoffWithEvents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := make(chan player.Event)
+		var polls int
+		request := func(context.Context, string) (player.Playback, error) {
+			polls++
+			return player.Playback{}, player.ErrWeb
+		}
+		go serveSketchybar(ctx, request, nil, 0, nil, events, false, func(context.Context, barState) error {
+			return nil
+		})
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		if polls != 2 {
+			t.Fatalf("disconnected web mode with events polled %d times in 59s, want 2", polls)
+		}
+		// Socket appearance wakes immediately via vnode PlaybackChanged event.
+		events <- player.PlaybackChanged
+		synctest.Wait()
+		if polls != 3 {
+			t.Fatalf("expected immediate repoll on socket event, got %d", polls)
+		}
+	})
+}

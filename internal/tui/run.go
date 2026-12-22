@@ -24,6 +24,7 @@ func Run(desktop bool) error {
 	m.events = player.WatchEvents(ctx, desktop)
 	m.desktop = desktop
 	defer cancel()
+	defer m.close()
 	_, err := tea.NewProgram(m).Run()
 	return err
 }

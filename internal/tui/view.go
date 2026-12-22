@@ -61,6 +61,13 @@ func (m *model) status() string {
 	}
 }
 
+var (
+	viewPlainStyle      = lipgloss.NewStyle()
+	viewMutedStyle      = lipgloss.NewStyle().Faint(true)
+	viewFocusColorStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.ANSIColor(6))
+	viewFocusPlainStyle = lipgloss.NewStyle().Bold(true)
+)
+
 func (m *model) View() tea.View {
 	v := tea.View{AltScreen: true}
 	w, h := m.width, m.height
@@ -68,10 +75,10 @@ func (m *model) View() tea.View {
 		return v
 	}
 	rows := make([]string, h)
-	muted := lipgloss.NewStyle().Faint(true)
-	focus := lipgloss.NewStyle().Bold(true)
-	if !m.noColor {
-		focus = focus.Foreground(lipgloss.ANSIColor(6))
+	muted := viewMutedStyle
+	focus := viewFocusColorStyle
+	if m.noColor {
+		focus = viewFocusPlainStyle
 	}
 	put := func(y int, s string, style lipgloss.Style) {
 		if y < 0 || y >= h || s == "" {
@@ -118,7 +125,7 @@ func (m *model) View() tea.View {
 		help = append(help, justify("LRCLIB", "↑ ↓ scroll plain lyrics"))
 		start := max(0, (h-len(help))/2)
 		for i, s := range help {
-			style := lipgloss.NewStyle()
+			style := viewPlainStyle
 			if i == 0 {
 				style = focus
 			} else if i >= 11 {
@@ -148,7 +155,7 @@ func (m *model) View() tea.View {
 		eqWidth := 0
 		if m.Duration > 0 {
 			n := min(26, max(0, w-27))
-			done := int(float64(n) * float64(pos) / float64(m.Duration))
+			done := min(max(int(int64(n)*int64(pos)/int64(m.Duration)), 0), n)
 			timeline := clock(pos) + "  " + strings.Repeat("━", done) + strings.Repeat("─", n-done) + "  " + clock(m.Duration)
 			footer = timeline + "    ?"
 			if !m.Playing {
@@ -183,7 +190,7 @@ func (m *model) View() tea.View {
 		y := top
 		for _, text := range m.Plain[m.scroll:] {
 			for _, part := range wrap(text) {
-				put(y, part, lipgloss.NewStyle())
+				put(y, part, viewPlainStyle)
 				y++
 				if y >= bottom {
 					break

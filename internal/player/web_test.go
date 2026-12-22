@@ -41,15 +41,27 @@ func TestChromeRegistration(t *testing.T) {
 func TestResolveHostPath(t *testing.T) {
 	noStat := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 	noLook := func(string) (string, error) { return "", errors.New("not found") }
+	nixExe := "/nix/store/abc123-spoticow-0.1.0/bin/spoticow"
+	evalToNix := func(p string) (string, error) {
+		if p == "/run/current-system/sw/bin/spoticow" {
+			return nixExe, nil
+		}
+		return p, nil
+	}
 
-	if got := resolveHostPath("/usr/local/bin/spoticow", noLook, noStat); got != "/usr/local/bin/spoticow" {
+	if got := resolveHostPath("/usr/local/bin/spoticow", noLook, noStat, evalToNix); got != "/usr/local/bin/spoticow" {
 		t.Fatalf("non-nix path changed: %q", got)
 	}
 
-	nixExe := "/nix/store/abc123-spoticow-0.1.0/bin/spoticow"
 	lookStable := func(string) (string, error) { return "/run/current-system/sw/bin/spoticow", nil }
-	if got := resolveHostPath(nixExe, lookStable, noStat); got != "/run/current-system/sw/bin/spoticow" {
+	if got := resolveHostPath(nixExe, lookStable, noStat, evalToNix); got != "/run/current-system/sw/bin/spoticow" {
 		t.Fatalf("expected stable LookPath symlink, got %q", got)
+	}
+
+	// Untrusted PATH binary (not resolving into /nix/store/) must be ignored.
+	lookEvil := func(string) (string, error) { return "/tmp/spoticow", nil }
+	if got := resolveHostPath(nixExe, lookEvil, noStat, evalToNix); got != nixExe {
+		t.Fatalf("accepted untrusted PATH binary: %q", got)
 	}
 
 	lookNix := func(string) (string, error) { return nixExe, nil }
@@ -59,7 +71,7 @@ func TestResolveHostPath(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}
-	if got := resolveHostPath(nixExe, lookNix, statSystem); got != "/run/current-system/sw/bin/spoticow" {
+	if got := resolveHostPath(nixExe, lookNix, statSystem, evalToNix); got != "/run/current-system/sw/bin/spoticow" {
 		t.Fatalf("expected fallback system symlink, got %q", got)
 	}
 }
@@ -117,7 +129,7 @@ func TestRelayMultipleClients(t *testing.T) {
 	browser.SetDeadline(time.Now().Add(5 * time.Second))
 
 	done := make(chan error, 1)
-	go func() { done <- listenRelay(path, host, host, 3*time.Second) }()
+	go func() { done <- listenRelay(t.Context(), path, host, host, 3*time.Second) }()
 
 	// Wait briefly for relay socket to appear.
 	deadline := time.Now().Add(2 * time.Second)
@@ -126,6 +138,9 @@ func TestRelayMultipleClients(t *testing.T) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("player.sock mode = %04o, err = %v; want 0600", info.Mode().Perm(), err)
 	}
 
 	tuiClient, err := NewWebClient()
@@ -253,7 +268,7 @@ func TestRelayRecoversStaleSocket(t *testing.T) {
 
 	host, browser := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- listenRelay(staleSock, host, host, time.Second) }()
+	go func() { done <- listenRelay(t.Context(), staleSock, host, host, time.Second) }()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -273,5 +288,119 @@ func TestRelayRecoversStaleSocket(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("relay did not stop")
+	}
+}
+
+func TestRelayRejectsInvalidPayloadAndCoalescesPolls(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "spoticow-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	t.Setenv("HOME", home)
+
+	path, err := socketPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, browser := net.Pipe()
+	defer host.Close()
+	defer browser.Close()
+	browser.SetDeadline(time.Now().Add(3 * time.Second))
+
+	done := make(chan error, 1)
+	go func() { done <- listenRelay(t.Context(), path, host, host, 2*time.Second) }()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Send malformed JSON and unknown action: neither may reach browser.
+	for _, bad := range [][]byte{[]byte("not-json"), []byte(`"eval"`), []byte(`{"x":1}`)} {
+		c, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = writeFrame(c, bad)
+		_, rerr := readFrame(c)
+		c.Close()
+		if rerr == nil {
+			t.Fatalf("relay accepted invalid payload %q", bad)
+		}
+	}
+
+	// Two rapid read-only polls should coalesce into a single browser query.
+	var browserQueries int
+	go func() {
+		for _, want := range []string{`""`, `"next"`} {
+			got, err := readFrame(browser)
+			if err != nil || string(got) != want {
+				return
+			}
+			browserQueries++
+			reply := `{"id":"spotify:track:` + testutil.TrackID + `","title":"Rain","durationMS":180000,"positionMS":5000,"playing":true}`
+			if want == `"next"` {
+				reply = `{"id":"spotify:track:` + testutil.TrackID + `","title":"Sun","durationMS":180000,"positionMS":1000,"playing":true}`
+			}
+			_ = writeFrame(browser, []byte(reply))
+		}
+	}()
+
+	c1, err := NewWebClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	c2, err := NewWebClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+
+	p1, err := c1.Request(t.Context(), "")
+	if err != nil || p1.Title != "Rain" {
+		t.Fatalf("first poll: %+v %v", p1, err)
+	}
+	p2, err := c2.Request(t.Context(), "")
+	if err != nil || p2.Title != "Rain" {
+		t.Fatalf("coalesced poll: %+v %v", p2, err)
+	}
+	p3, err := c1.Request(t.Context(), "next")
+	if err != nil || p3.Title != "Sun" {
+		t.Fatalf("control command: %+v %v", p3, err)
+	}
+
+	browser.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if browserQueries != 2 {
+		t.Fatalf("browserQueries = %d, want 2 (2 polls coalesced + 1 next)", browserQueries)
+	}
+}
+
+func TestWebTimeoutDoesNotWipePlayback(t *testing.T) {
+	client, host := net.Pipe()
+	web := &WebClient{conn: client}
+	defer web.Close()
+	defer host.Close()
+
+	go func() {
+		_, _ = readFrame(host)
+		// Intentionally do not reply so client hits DeadlineExceeded.
+	}()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	_, err := web.Request(ctx, "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if NoPlayback(err) {
+		t.Fatalf("transient timeout must not be classified as NoPlayback: %v", err)
 	}
 }

@@ -122,3 +122,65 @@ func TestModelControlQueue(t *testing.T) {
 		t.Fatal("explicit retry ignored")
 	}
 }
+
+func TestModelRepollWhileBusyAndSleep(t *testing.T) {
+	m := &model{ctx: t.Context(), desktop: true}
+	m.pollTimer = time.NewTimer(time.Hour)
+	defer m.pollTimer.Stop()
+	m.events = make(chan player.Event, 1)
+	m.busy = true
+
+	// PlaybackChanged arriving during an in-flight poll must schedule an immediate repoll.
+	m.Update(player.Event(player.PlaybackChanged))
+	m.Update(player.Sample{
+		Playback: player.Playback{Title: "Song", Artist: "Band", Duration: time.Minute, Playing: false},
+		At:       time.Now(),
+	})
+	select {
+	case <-m.pollTimer.C:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("expected immediate repoll after PlaybackChanged while busy")
+	}
+
+	// Sleep clears queued controls and stops polling.
+	m.queue = []string{"next"}
+	m.Update(player.Event(player.Sleep))
+	if !m.sleeping || len(m.queue) != 0 {
+		t.Fatalf("sleep did not clear state: sleeping=%v queue=%v", m.sleeping, m.queue)
+	}
+}
+
+func TestModelFrozenWebClockPreservesPosition(t *testing.T) {
+	t0 := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	m := &model{
+		ctx: t.Context(),
+		Sample: player.Sample{
+			Playback: player.Playback{ID: "spotify:track:" + testutil.TrackID, Title: "Song", Artist: "Band", Position: 10 * time.Second, Duration: 3 * time.Minute, Playing: true},
+			At:       t0,
+		},
+		now: t0.Add(2 * time.Second),
+	}
+	frozen := m.Sample
+	frozen.At = t0.Add(2 * time.Second)
+	m.Update(frozen)
+	if got := m.position(); got != 12*time.Second {
+		t.Fatalf("position snapped on frozen DOM sample: got %v, want 12s", got)
+	}
+}
+
+func TestModelNextTickDelay(t *testing.T) {
+	m := stage()
+	if got := m.nextTickDelay(); got != artFrameInterval {
+		t.Fatalf("with art visible: delay = %v, want %v", got, artFrameInterval)
+	}
+	m.art = artOff
+	m.height = 6 // hides bottom equalizer too
+	m.Position = 84 * time.Second
+	if got := m.nextTickDelay(); got != time.Second {
+		t.Fatalf("without art: delay = %v, want 1s", got)
+	}
+	m.Position = 89*time.Second + 700*time.Millisecond // next line at 90s is 300ms away
+	if got := m.nextTickDelay(); got != 300*time.Millisecond {
+		t.Fatalf("near next lyric line: delay = %v, want 300ms", got)
+	}
+}

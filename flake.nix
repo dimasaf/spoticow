@@ -75,6 +75,12 @@
               default = "-750ms";
               description = "Lyric timing offset passed to --offset (e.g. -800ms).";
             };
+
+            logDir = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "Optional private per-user directory for LaunchAgent stdout/stderr logs (avoid /tmp).";
+            };
           };
 
           config = lib.mkIf cfg.enable {
@@ -85,8 +91,11 @@
                 ProgramArguments = args;
                 RunAtLoad = true;
                 KeepAlive = true;
-                StandardOutPath = "/tmp/spoticow-sketchybar.out.log";
-                StandardErrorPath = "/tmp/spoticow-sketchybar.err.log";
+                LowPriorityBackgroundIO = true;
+              }
+              // lib.optionalAttrs (cfg.logDir != null) {
+                StandardOutPath = "${cfg.logDir}/sketchybar.out.log";
+                StandardErrorPath = "${cfg.logDir}/sketchybar.err.log";
               };
             };
           };
