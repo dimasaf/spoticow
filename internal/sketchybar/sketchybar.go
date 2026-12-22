@@ -61,7 +61,7 @@ func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l ly
 
 	icon := barMusicIcon
 	nextLineIdx := prevLineIdx
-	var text string
+	var text, suffix string
 	if !showArtist && len(l.Lines) > 0 {
 		idx := lyrics.ActiveLine(l.Lines, pos)
 		if prevLineIdx >= 0 && prevLineIdx < len(l.Lines) && idx < prevLineIdx &&
@@ -75,12 +75,11 @@ func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l ly
 			text = barGapText
 		}
 	} else {
-		if showArtist {
-			icon = barEqFrames[eqFrame%len(barEqFrames)]
-		} else {
-			icon = barTrackIcon
-		}
+		icon = barTrackIcon
 		text = trackLabel(p)
+		if showArtist {
+			suffix = "  " + barEqFrames[eqFrame%len(barEqFrames)]
+		}
 	}
 
 	text = lyrics.Clean(text)
@@ -88,12 +87,15 @@ func computeBarState(p player.Playback, sampleAt, now time.Time, err error, l ly
 		return barState{}, nextLineIdx
 	}
 	if maxWidth > 0 {
-		text = ansi.Truncate(text, maxWidth, "..")
+		limit := maxWidth - ansi.StringWidth(suffix)
+		if limit > 0 {
+			text = ansi.Truncate(text, limit, "..")
+		}
 	}
 	return barState{
 		drawing: true,
 		icon:    icon,
-		label:   text,
+		label:   text + suffix,
 	}, nextLineIdx
 }
 

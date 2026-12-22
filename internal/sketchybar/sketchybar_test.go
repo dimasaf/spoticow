@@ -130,14 +130,14 @@ func TestComputeBarState(t *testing.T) {
 		}
 	})
 
-	t.Run("switches to equalizer with title and artist when toggled", func(t *testing.T) {
+	t.Run("switches to title and artist with trailing equalizer when toggled", func(t *testing.T) {
 		got0, _ := computeBarState(track, base, base.Add(3*time.Second), nil, song, 1, true, 0, 0, 72)
 		got1, _ := computeBarState(track, base, base.Add(3*time.Second), nil, song, 1, true, 1, 0, 72)
-		if !got0.drawing || got0.icon != barEqFrames[0] || got0.label != "Afternoon Rain · Sample Band" {
-			t.Fatalf("expected equalizer frame 0 + track label, got %+v", got0)
+		if !got0.drawing || got0.icon != barTrackIcon || got0.label != "Afternoon Rain · Sample Band  "+barEqFrames[0] {
+			t.Fatalf("expected track label + equalizer frame 0, got %+v", got0)
 		}
-		if got1.icon != barEqFrames[1] || got1.icon == got0.icon {
-			t.Fatalf("expected animated equalizer icon on frame 1, got %+v", got1)
+		if got1.label != "Afternoon Rain · Sample Band  "+barEqFrames[1] || got1.label == got0.label {
+			t.Fatalf("expected animated trailing equalizer on frame 1, got %+v", got1)
 		}
 	})
 
@@ -195,7 +195,7 @@ func TestServeSketchybarLyricsAndToggle(t *testing.T) {
 		if s.label == "Next line" {
 			toggleCh <- syscall.SIGUSR1
 		}
-		if s.label == "Song · Artist" && len(states) >= 3 {
+		if strings.HasPrefix(s.label, "Song · Artist  ") && len(states) >= 3 {
 			cancel()
 		}
 		mu.Unlock()
@@ -218,8 +218,8 @@ func TestServeSketchybarLyricsAndToggle(t *testing.T) {
 			seenOpening = true
 		case "Next line":
 			seenNext = true
-		case "Song · Artist":
-			if seenNext {
+		default:
+			if strings.HasPrefix(s.label, "Song · Artist  ") && seenNext {
 				seenToggled = true
 			}
 		}
